@@ -17,7 +17,7 @@ const readOnlyCls =
   "w-full border border-cream-border rounded-lg px-3 py-2 text-sm bg-surface-muted text-muted-strong truncate"
 
 /** The same overlay + panel the Edit Product modal uses: a bottom sheet on a phone. */
-function ModalShell({ onClose, width = "md:max-w-lg", children }: {
+export function ModalShell({ onClose, width = "md:max-w-lg", children }: {
   onClose: () => void
   width?: string
   children: React.ReactNode
@@ -35,7 +35,7 @@ function ModalShell({ onClose, width = "md:max-w-lg", children }: {
   )
 }
 
-function ErrorBox({ message }: { message: string | null }) {
+export function ErrorBox({ message }: { message: string | null }) {
   if (!message) return null
   return <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700">{message}</div>
 }

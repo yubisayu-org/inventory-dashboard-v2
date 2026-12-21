@@ -18,6 +18,9 @@ import {
   type ListItem, type CheckState,
 } from "@/lib/product-list-items"
 import { LinkVariantsDialog, FamilyMenu, FamilyEditDialog } from "./FamilyDialogs"
+import { MethodPill, SelectBox, chipCls } from "./ProductBits"
+import BulkPriceDialog from "./BulkPriceDialog"
+import { knownTargetRows, sharedValas, sharedCurrency, savedMessage } from "@/lib/bulk-preview"
 import { usePaginatedFetch, type PageData } from "@/hooks/usePaginatedFetch"
 import ToggleSwitch from "@/components/ToggleSwitch"
 import SearchableSelect from "@/components/SearchableSelect"
@@ -175,27 +178,6 @@ function methodNeedsCountry(m: PricingMethod) {
  *  presence to pick between a rupiah base cost and a foreign-currency one. Callers key on
  *  `countryId != null` rather than on the method for anything currency-related. */
 
-const METHOD_TONE: Record<PricingMethod, string> = {
-  overseas: "bg-blue-50 text-blue-600",
-  tier_fee: "bg-green-50 text-green-600",
-  flat_fee: "bg-amber-50 text-amber-700",
-  tier_kurs: "bg-purple-50 text-purple-600",
-  // One step from its sibling: the pair reads as a family without the two being
-  // mistakable for each other at a glance down the column.
-  flat_kurs: "bg-violet-50 text-violet-600",
-  // Deliberately outside both families' hues — this is the one method that does not
-  // derive its price, so it should not read as a variant of one that does.
-  target_price: "bg-rose-50 text-rose-600",
-}
-
-function MethodPill({ method }: { method: PricingMethod }) {
-  return (
-    <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-medium ${METHOD_TONE[method]}`}>
-      {PRICING_METHOD_LABEL[method]}
-    </span>
-  )
-}
-
 /** The read-only figure columns, one renderer each, shared by the table's cells and a
  *  family's variant rows so the two can't drift apart. */
 const FIGURE_CELLS: Record<string, (p: ProductRow) => React.ReactNode> = {
@@ -225,28 +207,6 @@ const RIGHT_ALIGNED = new Set([
   "operationalFee", "packingFee", "cost", "profitFixed",
 ])
 
-/** A tick box that can also show "some of these" — a family with only part of it ticked. */
-function SelectBox({ state, onChange, label }: {
-  state: CheckState
-  onChange: () => void
-  label: string
-}) {
-  return (
-    <input
-      type="checkbox"
-      checked={state === "checked"}
-      ref={(el) => { if (el) el.indeterminate = state === "indeterminate" }}
-      onChange={onChange}
-      onClick={(e) => e.stopPropagation()}
-      aria-label={label}
-      className="rounded border-cream-border text-brand focus:ring-brand/30 cursor-pointer"
-    />
-  )
-}
-
-/** A variant's label, as a small chip ahead of its name. */
-const chipCls =
-  "inline-block shrink-0 px-1.5 py-px rounded border border-cream-border bg-surface-muted text-[11px] font-medium text-muted-strong whitespace-nowrap"
 const miniBtnCls =
   "inline-flex items-center gap-1 h-7 px-2.5 text-xs font-medium rounded-lg border border-cream-border bg-white text-muted-strong hover:border-brand hover:text-brand whitespace-nowrap transition-colors"
 
@@ -302,9 +262,11 @@ export default function ProductsPageClient() {
     setSelectAllMatching(false)
   }, [])
 
-  // The bulk price dialog's request. Nothing renders from it yet: the dialog is Task 8's.
+  // The bulk price dialog's request, set by a family row's buttons or the selection bar.
   const [bulkRequest, setBulkRequest] = useState<BulkRequest | null>(null)
   const openBulk = useCallback((req: BulkRequest) => setBulkRequest(req), [])
+  // "Saved N products" after a bulk save, from the server's totals.
+  const [bulkNotice, setBulkNotice] = useState("")
 
   const [linkDialog, setLinkDialog] = useState<{ products: ProductRow[]; keptCount: number } | null>(null)
   const [familyEdit, setFamilyEdit] = useState<{ family: FamilyMeta; focus: "name" | "store" } | null>(null)
@@ -419,6 +381,16 @@ export default function ProductsPageClient() {
     () => bulkTarget({ selectAllMatching, filters: currentFilters, selected: selectedIds }),
     [selectAllMatching, currentFilters, selectedIds],
   )
+
+  // The target's products as the page last fetched them, for the Set store price dialog's
+  // "Current" and currency hints — null when the page can't name every one of them.
+  const bulkKnown = useMemo(() => {
+    if (!bulkRequest) return null
+    const byId = new Map(knownRowsRef.current)
+    for (const r of data) byId.set(r.id, r)
+    const rows = knownTargetRows(bulkRequest.target, { byId, families, pageRows: data, productCount })
+    return rows ? { valas: sharedValas(rows), currency: sharedCurrency(rows) } : null
+  }, [bulkRequest, data, families, productCount])
 
   const openLinkDialog = useCallback(() => {
     const byId = new Map(knownRowsRef.current)
@@ -871,6 +843,12 @@ export default function ProductsPageClient() {
       {errorMsg && (
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{errorMsg}</div>
       )}
+      {bulkNotice && (
+        <div className="rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700 flex items-start gap-3">
+          <span className="flex-1">{bulkNotice}</span>
+          <button type="button" onClick={() => setBulkNotice("")} className="shrink-0 underline hover:no-underline">Dismiss</button>
+        </div>
+      )}
 
       {/* Desktop table — server-side paginated */}
       <div className="hidden md:block">
@@ -1111,6 +1089,22 @@ export default function ProductsPageClient() {
           keptCount={linkDialog.keptCount}
           onClose={() => setLinkDialog(null)}
           onLinked={() => { setLinkDialog(null); clearSelection(); refreshRef.current() }}
+        />
+      )}
+
+      {bulkRequest && (
+        <BulkPriceDialog
+          action={bulkRequest.action}
+          target={bulkRequest.target}
+          currentValas={bulkKnown?.valas ?? null}
+          knownCurrency={bulkKnown?.currency ?? null}
+          onClose={() => setBulkRequest(null)}
+          onApplied={(result) => {
+            setBulkRequest(null)
+            clearSelection()
+            refreshRef.current()
+            setBulkNotice(savedMessage(result.totals))
+          }}
         />
       )}
 
