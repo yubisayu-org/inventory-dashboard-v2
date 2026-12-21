@@ -157,9 +157,37 @@ function mapProductRow(r: Record<string, unknown>): ProductRow {
   }
 }
 
+export interface ProductFilters {
+  search?: string
+  name?: string
+  store?: string
+  type?: string
+  country?: string
+  // "filled" = has a non-zero value; "blank" = null or 0. Undefined = no filter.
+  valas?: "filled" | "blank"
+  gram?: "filled" | "blank"
+}
+
+export interface FamilyMeta {
+  id: number
+  name: string
+  store: string
+  /** ALL members of the family, matching the filter or not. */
+  memberIds: number[]
+  variantCount: number
+  minPrice: number
+  maxPrice: number
+}
+
 export interface PaginatedProducts {
+  /** Only the products matching the filter, from the families / loose products on this page. */
   rows: ProductRow[]
+  /** TOP-LEVEL rows: a family counts as one, an unlinked product as one. */
   totalCount: number
+  /** Every family with at least one row on this page. */
+  families: Record<number, FamilyMeta>
+  /** Matching PRODUCTS (for "select all N matching"); -1 with skipCount. */
+  productCount: number
   page: number
   pageSize: number
   totalPages: number
@@ -179,38 +207,25 @@ export async function getProductStores(): Promise<string[]> {
 }
 
 /**
- * One page of products with server-side search/filter/sort. LIMIT/OFFSET keeps
- * this bounded even as the catalogue grows. Mirrors getDuplicateFormRowsPaginated.
+ * The products-list filter as a WHERE clause + positional params, shared by the list and by
+ * the bulk-price "select all N matching" resolver. The query must alias products as `p`,
+ * countries as `c` and product_families as `f`. A family's name counts as part of its
+ * variants' name, so searching "Tote" finds variants called just "Yellow M".
  */
-export async function getProductsPaginated(opts: {
-  page: number
-  pageSize: number
-  search?: string
-  name?: string
-  store?: string
-  type?: string
-  country?: string
-  // "filled" = has a non-zero value; "blank" = null or 0. Undefined = no filter.
-  valas?: "filled" | "blank"
-  gram?: "filled" | "blank"
-  sortKey?: string
-  sortDir?: "asc" | "desc"
-  skipCount?: boolean
-}): Promise<PaginatedProducts> {
-  const { page, pageSize, search, name, store, type, country, valas, gram, skipCount } = opts
-  const offset = (page - 1) * pageSize
-
+export function buildProductWhere(f: ProductFilters): { where: string; params: (string | number)[] } {
+  const { search, name, store, type, country, valas, gram } = f
   const conditions: string[] = ["p.name != ''"]
   const params: (string | number)[] = []
 
   if (search) {
     params.push(`%${search.toLowerCase()}%`)
     const p = `$${params.length}`
-    conditions.push(`(lower(p.name) LIKE ${p} OR lower(p.store) LIKE ${p} OR lower(COALESCE(c.name, '')) LIKE ${p})`)
+    conditions.push(`(lower(p.name) LIKE ${p} OR lower(p.store) LIKE ${p} OR lower(COALESCE(c.name, '')) LIKE ${p} OR lower(COALESCE(f.name, '')) LIKE ${p})`)
   }
   if (name) {
     params.push(`%${name.toLowerCase()}%`)
-    conditions.push(`lower(p.name) LIKE $${params.length}`)
+    const p = `$${params.length}`
+    conditions.push(`(lower(p.name) LIKE ${p} OR lower(COALESCE(f.name, '')) LIKE ${p})`)
   }
   if (store) {
     params.push(`%${store.toLowerCase()}%`)
@@ -272,6 +287,54 @@ export async function getProductsPaginated(opts: {
   else if (gram === "blank") conditions.push("COALESCE(p.gram, 0) = 0")
 
   const where = `WHERE ${conditions.join(" AND ")}`
+  return { where, params }
+}
+
+const PRODUCT_FROM = `FROM products p
+     LEFT JOIN countries c ON c.id = p.country_id
+     LEFT JOIN product_families f ON f.id = p.family_id`
+
+/**
+ * Ids of the products matching a filter, at most `cap` of them, plus the true number of
+ * matches so the caller can refuse when it exceeds the cap. Products only, not groups.
+ */
+export async function getProductIdsMatching(
+  f: ProductFilters,
+  cap: number,
+  db: DBExecutor = sql,
+): Promise<{ ids: number[]; total: number }> {
+  const { where, params } = buildProductWhere(f)
+  const [idRows, countRows] = await Promise.all([
+    db.unsafe(`SELECT p.id ${PRODUCT_FROM} ${where} ORDER BY p.id LIMIT ${Math.max(0, Math.floor(cap))}`, params),
+    db.unsafe(`SELECT COUNT(*)::int AS c ${PRODUCT_FROM} ${where}`, params),
+  ])
+  return { ids: idRows.map((r) => Number(r.id)), total: Number(countRows[0]?.c ?? 0) }
+}
+
+/**
+ * One page of products with server-side search/filter/sort. LIMIT/OFFSET keeps
+ * this bounded even as the catalogue grows. Mirrors getDuplicateFormRowsPaginated.
+ * Pages over TOP-LEVEL rows: a family of variants is one row, however many members it has.
+ */
+export async function getProductsPaginated(opts: {
+  page: number
+  pageSize: number
+  search?: string
+  name?: string
+  store?: string
+  type?: string
+  country?: string
+  // "filled" = has a non-zero value; "blank" = null or 0. Undefined = no filter.
+  valas?: "filled" | "blank"
+  gram?: "filled" | "blank"
+  sortKey?: string
+  sortDir?: "asc" | "desc"
+  skipCount?: boolean
+}): Promise<PaginatedProducts> {
+  const { page, pageSize, skipCount } = opts
+  const offset = (page - 1) * pageSize
+
+  const { where, params } = buildProductWhere(opts)
 
   const SORT_COLUMNS: Record<string, string> = {
     id: "p.id", name: "p.name", store: "p.store", price: "p.price",
@@ -284,49 +347,99 @@ export async function getProductsPaginated(opts: {
   }
   const sortCol = (opts.sortKey && SORT_COLUMNS[opts.sortKey]) || "p.id"
   const sortDir = opts.sortDir === "asc" ? "ASC" : "DESC"
+  // A group sorts by its lowest value going up and its highest going down, so a family sits
+  // where its best-placed member would; MIN(p.id) breaks ties so paging stays stable.
+  const agg = sortDir === "ASC" ? "MIN" : "MAX"
 
+  // Matched products -> groups (a family, or a loose product on its own) -> one page of
+  // groups -> every MATCHING product of those groups. The params are shared with the count.
   const dataQuery = sql.unsafe(
-    `SELECT p.id, p.name, p.store, p.price, p.gram,
+    `WITH matched AS (
+       SELECT p.id, ${sortCol} AS sk, COALESCE('f' || p.family_id, 'p' || p.id) AS gk
+       ${PRODUCT_FROM}
+       ${where}
+     ),
+     page_groups AS (
+       SELECT gk, ROW_NUMBER() OVER (ORDER BY ${agg}(sk) ${sortDir}, MIN(id) ${sortDir}) AS rn
+       FROM matched
+       GROUP BY gk
+       ORDER BY ${agg}(sk) ${sortDir}, MIN(id) ${sortDir}
+       LIMIT ${pageSize} OFFSET ${offset}
+     )
+     SELECT p.id, p.name, p.store, p.price, p.gram,
             p.country_id, COALESCE(c.name, '') AS country_name,
             COALESCE(c.currency, '') AS country_currency,
             p.valas, p.kurs, p.tiered_kurs, p.cargo_per_kg, p.profit_pct,
             p.pricing_method, p.flat_fee_mode,
             p.operational_fee, p.packing_fee, p.cost, p.profit_fixed,
             p.is_active, p.family_id, p.variant_label, p.created_at, p.updated_at
-     FROM products p
+     FROM matched m
+     JOIN page_groups g ON g.gk = m.gk
+     JOIN products p ON p.id = m.id
      LEFT JOIN countries c ON c.id = p.country_id
-     ${where}
-     ORDER BY ${sortCol} ${sortDir}, p.id ${sortDir}
-     LIMIT ${pageSize} OFFSET ${offset}`,
+     ORDER BY g.rn, p.variant_label NULLS LAST, p.name, p.id`,
     params,
   )
 
+  // Family meta covers ALL members, so it is its own query over the families on the page.
+  const loadFamilies = async (rows: ProductRow[]) => {
+    const ids = [...new Set(rows.map((r) => r.familyId).filter((x): x is number => x != null))]
+    const families: Record<number, FamilyMeta> = {}
+    if (ids.length === 0) return families
+    const famRows = await sql`
+      SELECT f.id, f.name, f.store,
+             array_agg(p.id ORDER BY p.variant_label NULLS LAST, p.name, p.id) AS member_ids,
+             COUNT(*)::int AS variant_count,
+             MIN(p.price) AS min_price, MAX(p.price) AS max_price
+      FROM product_families f
+      JOIN products p ON p.family_id = f.id
+      WHERE f.id IN ${sql(ids)}
+      GROUP BY f.id, f.name, f.store`
+    for (const r of famRows) {
+      families[r.id as number] = {
+        id: r.id as number,
+        name: r.name as string,
+        store: r.store as string,
+        memberIds: (r.member_ids as number[]).map(Number),
+        variantCount: r.variant_count as number,
+        minPrice: Number(r.min_price) || 0,
+        maxPrice: Number(r.max_price) || 0,
+      }
+    }
+    return families
+  }
+
   if (skipCount) {
-    const dataRows = await dataQuery
+    const rows = (await dataQuery).map(mapProductRow)
     return {
-      rows: dataRows.map(mapProductRow),
+      rows,
+      families: await loadFamilies(rows),
       totalCount: PRODUCTS_TOTAL_COUNT_UNCHANGED,
+      productCount: PRODUCTS_TOTAL_COUNT_UNCHANGED,
       page,
       pageSize,
       totalPages: PRODUCTS_TOTAL_COUNT_UNCHANGED,
     }
   }
 
-  // The countries join stays in the count query because the search/country
-  // filters reference c.name (a LEFT JOIN can't change the product row count).
+  // The joins stay in the count query because the search/country/family filters reference
+  // c.name / f.name (a LEFT JOIN on a single FK can't change the product row count).
   const countQuery = sql.unsafe(
-    `SELECT COUNT(*)::int AS c
-     FROM products p
-     LEFT JOIN countries c ON c.id = p.country_id
+    `SELECT COUNT(DISTINCT COALESCE('f' || p.family_id, 'p' || p.id))::int AS groups,
+            COUNT(*)::int AS products
+     ${PRODUCT_FROM}
      ${where}`,
     params,
   )
 
   const [dataRows, countRows] = await Promise.all([dataQuery, countQuery])
-  const totalCount = Number(countRows[0]?.c ?? 0)
+  const rows = dataRows.map(mapProductRow)
+  const totalCount = Number(countRows[0]?.groups ?? 0)
   return {
-    rows: dataRows.map(mapProductRow),
+    rows,
+    families: await loadFamilies(rows),
     totalCount,
+    productCount: Number(countRows[0]?.products ?? 0),
     page,
     pageSize,
     totalPages: Math.max(1, Math.ceil(totalCount / pageSize)),
