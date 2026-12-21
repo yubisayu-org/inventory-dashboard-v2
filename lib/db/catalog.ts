@@ -107,7 +107,22 @@ export async function getProducts(): Promise<ProductRow[]> {
  *  product, not just name/price, so the duplicate reproduces the same
  *  price under whichever pricing method the source uses. */
 export async function getProduct(id: number): Promise<ProductRow | null> {
-  const [row] = await sql`
+  const [row] = await getProductsByIds([id])
+  return row ?? null
+}
+
+/**
+ * Full pricing rows for these ids, in id order; ids with no product are left out. With
+ * `forUpdate`, the rows stay locked until the caller's transaction ends — the bulk price
+ * engine reads and writes them in one go.
+ */
+export async function getProductsByIds(
+  ids: number[],
+  db: DBExecutor = sql,
+  opts: { forUpdate?: boolean } = {},
+): Promise<ProductRow[]> {
+  if (ids.length === 0) return []
+  const rows = await db`
     SELECT p.id, p.name, p.store, p.price, p.gram,
            p.country_id, COALESCE(c.name, '') AS country_name,
            COALESCE(c.currency, '') AS country_currency,
@@ -117,12 +132,14 @@ export async function getProduct(id: number): Promise<ProductRow | null> {
            p.is_active, p.family_id, p.variant_label, p.created_at, p.updated_at
     FROM products p
     LEFT JOIN countries c ON c.id = p.country_id
-    WHERE p.id = ${id}
+    WHERE p.id IN ${db(ids)}
+    ORDER BY p.id
+    ${opts.forUpdate ? db`FOR UPDATE OF p` : db``}
   `
-  return row ? mapProductRow(row) : null
+  return rows.map(mapProductRow)
 }
 
-// Shared row → ProductRow mapper for the paginated query below.
+// Shared row → ProductRow mapper for getProductsByIds and the paginated query below.
 function mapProductRow(r: Record<string, unknown>): ProductRow {
   return {
     id: r.id as number,
@@ -843,8 +860,8 @@ export async function getCountryRate(
   return { kurs: Number(row.kurs) || 0, cargoPerKg: (row.cargo_per_kg as number) ?? 0 }
 }
 
-export async function getCountries(): Promise<CountryRow[]> {
-  const rows = await sql`
+export async function getCountries(db: DBExecutor = sql): Promise<CountryRow[]> {
+  const rows = await db`
     SELECT id, name, currency, kurs, flat_kurs, cargo_per_kg, created_at, updated_at
     FROM countries ORDER BY name
   `
