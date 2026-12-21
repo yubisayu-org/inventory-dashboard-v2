@@ -95,3 +95,17 @@ test("a product outside a family can change store", async () => {
   const [row] = await sql`SELECT store FROM products WHERE id = ${p.id}`
   assert.equal(row.store, "UNIQLO")
 })
+
+test("a save that keeps a drifted store is allowed", async () => {
+  // Out of step with its family before any save: the guard must not hold that against an
+  // edit that leaves the store alone.
+  const [p] = await sql<{ id: number }[]>`
+    INSERT INTO products (name, store, price, family_id, variant_label)
+    VALUES (${`${TAG} drifted`}, 'MUJI', 70000, ${famId}, 'Grey') RETURNING id`
+  await sql`UPDATE products SET store = 'MUJI Ginza' WHERE id = ${p.id}`
+  const body = await bodyWithStore(p.id, "MUJI Ginza")
+  await sql.begin((tx) => saveProduct(p.id, body, tx))
+  const [row] = await sql`SELECT store, family_id FROM products WHERE id = ${p.id}`
+  assert.equal(row.store, "MUJI Ginza")
+  assert.equal(row.family_id, famId)
+})

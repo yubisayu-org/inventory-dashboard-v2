@@ -89,8 +89,8 @@ export async function resolveProductUpdate(
 }
 
 /**
- * Resolve and store a save of an existing product. Refuses, with FamilyStoreError, to move a
- * family member to a store other than its family's.
+ * Resolve and store a save of an existing product. Refuses, with FamilyStoreError, to change
+ * a family member's store on its own.
  */
 export async function saveProduct(
   id: number,
@@ -99,13 +99,18 @@ export async function saveProduct(
 ): Promise<void> {
   const update = await resolveProductUpdate(id, body, tx)
 
-  const [family] = await tx<{ name: string; variant_label: string | null; family_name: string; family_store: string }[]>`
-    SELECT p.name, p.variant_label, f.name AS family_name, f.store AS family_store
+  const [family] = await tx<{
+    name: string; store: string; variant_label: string | null; family_name: string; family_store: string
+  }[]>`
+    SELECT p.name, p.store, p.variant_label, f.name AS family_name, f.store AS family_store
     FROM products p
     JOIN product_families f ON f.id = p.family_id
     WHERE p.id = ${id}
   `
-  if (family && update.store !== family.family_store) {
+  // Against the product's OWN stored store, not the family's: only an actual change is
+  // refused. A member whose store already drifted from its family's must still save, or every
+  // unrelated edit to it would be blocked by a mismatch the edit did not make.
+  if (family && update.store !== family.store) {
     const who = family.variant_label?.trim() || family.name
     throw new FamilyStoreError(
       `${who} belongs to the family "${family.family_name}" (${family.family_store}). ` +
