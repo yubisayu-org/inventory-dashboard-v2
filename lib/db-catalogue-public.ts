@@ -1,5 +1,5 @@
 import postgres from "postgres"
-import { instrument } from "./db-instrument"
+import { healingPool } from "./db-heal"
 
 // Dedicated connection for the PUBLIC, no-login catalogue endpoints
 // (app/api/public/catalogue/*). Uses the `catalogue_public` role, which enforces
@@ -16,7 +16,8 @@ const connectionString = process.env.CATALOGUE_PUBLIC_DATABASE_URL!
 // Local dev DB (127.0.0.1) is plaintext; require SSL only for remote hosts.
 const isLocalDb = /@(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(connectionString)
 
-const catalogueSql = postgres(connectionString, {
+// Replaced whole if a query on it never gets an answer: see lib/db-heal.ts.
+const catalogueSql = healingPool(() => postgres(connectionString, {
   // Bumped 3 → 12. Three was set when this pool served a couple of read-only
   // endpoints; it now serves fifteen — every customer-facing route on the
   // catalogue, for every customer at once. The page's own boot fans out
@@ -42,6 +43,6 @@ const catalogueSql = postgres(connectionString, {
   connection: {
     statement_timeout: 15000,
   },
-})
+}), "catalogue_public")
 
-export default instrument(catalogueSql, "catalogue_public")
+export default catalogueSql

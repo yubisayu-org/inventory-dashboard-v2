@@ -1,5 +1,5 @@
 import postgres from "postgres"
-import { instrument } from "./db-instrument"
+import { healingPool } from "./db-heal"
 
 // Dedicated connection for the PUBLIC, no-login invoice recap endpoint
 // (app/api/public/invoice). It uses the `invoice_reader` role — SELECT-only and
@@ -11,7 +11,8 @@ const connectionString = process.env.INVOICE_READER_DATABASE_URL!
 // See lib/db-pool.ts for the full rationale.
 const isLocalDb = /@(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(connectionString)
 
-const publicSql = postgres(connectionString, {
+// Replaced whole if a query on it never gets an answer: see lib/db-heal.ts.
+const publicSql = healingPool(() => postgres(connectionString, {
   // Low ceiling: this is a single read per request on a low-traffic path.
   max: 3,
   // Keep connections warm between bursts to cut reconnect churn (auth +
@@ -25,6 +26,6 @@ const publicSql = postgres(connectionString, {
   connection: {
     statement_timeout: 15000,
   },
-})
+}), "invoice_reader")
 
-export default instrument(publicSql, "invoice_reader")
+export default publicSql

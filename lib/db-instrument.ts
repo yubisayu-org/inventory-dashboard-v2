@@ -48,6 +48,11 @@ const QUERY_CEILING_MS = Number(process.env.QUERY_CEILING_MS ?? 20_000)
 export interface InstrumentOptions {
   /** Overrides QUERY_CEILING_MS for this pool; 0 disables it. */
   ceilingMs?: number
+  /**
+   * Told which query gave up, after it has been rejected. The pool uses it to
+   * stop handing out the connection that query is stuck on (lib/db-heal.ts).
+   */
+  onCeiling?: (query: object) => void
 }
 
 /** The SQL text only — never the parameters, which carry customer data. */
@@ -68,7 +73,7 @@ function sqlText(strings: readonly string[] | undefined): string {
  * idempotent, guarded by `this.executed`) and the constructor-assigned
  * `resolve`/`reject` for the end stamp. Nothing runs that would not have run.
  */
-function track(query: unknown, label: string, ceilingMs: number): unknown {
+function track(query: unknown, label: string, ceilingMs: number, onCeiling?: (query: object) => void): unknown {
   const q = query as {
     handle?: () => unknown
     resolve?: (x: unknown) => unknown
@@ -105,6 +110,7 @@ function track(query: unknown, label: string, ceilingMs: number): unknown {
             new Error(`canceling statement: no answer after ${ceilingMs}ms`),
             { code: "57014", name: "QueryCeilingError" },
           ))
+          try { onCeiling?.(q) } catch (e) { console.error(`[query-ceiling] ${label} onCeiling failed:`, e) }
         }, ceilingMs)
         ceiling.unref()
       }
@@ -147,12 +153,13 @@ function track(query: unknown, label: string, ceilingMs: number): unknown {
  */
 export function instrument<T extends object>(sql: T, label: string, opts: InstrumentOptions = {}): T {
   const ceilingMs = opts.ceilingMs ?? QUERY_CEILING_MS
+  const { onCeiling } = opts
   return new Proxy(sql, {
     apply(target, thisArg, args: unknown[]) {
       const out = Reflect.apply(target as unknown as (...a: unknown[]) => unknown, thisArg, args)
       const first = args[0] as { raw?: unknown } | undefined
       const isTagged = Array.isArray(first) && Array.isArray(first.raw)
-      return isTagged ? track(out, label, ceilingMs) : out
+      return isTagged ? track(out, label, ceilingMs, onCeiling) : out
     },
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver)
@@ -164,7 +171,7 @@ export function instrument<T extends object>(sql: T, label: string, opts: Instru
       // SQL as a string, so the busiest read paths reach the database ONLY this
       // way — and their query time was being reported as application time.
       if (prop === "unsafe" || prop === "file") {
-        return (...args: unknown[]) => track(bound(...args), label, ceilingMs)
+        return (...args: unknown[]) => track(bound(...args), label, ceilingMs, onCeiling)
       }
       return bound
     },

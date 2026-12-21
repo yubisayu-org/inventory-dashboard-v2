@@ -1,5 +1,5 @@
 import postgres from "postgres"
-import { instrument } from "./db-instrument"
+import { healingPool } from "./db-heal"
 
 const connectionString = process.env.DATABASE_URL!
 
@@ -16,7 +16,9 @@ const isLocalDb = /@(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(connectionString)
 // server is restarted. Production runs this once, so the guard is a no-op.
 const globalForDb = globalThis as unknown as { __dbPool?: ReturnType<typeof postgres> }
 
-const sql = globalForDb.__dbPool ?? postgres(connectionString, {
+// Timed (lib/db-instrument.ts), and replaced whole if a query on it never gets
+// an answer (lib/db-heal.ts) -- the outage that used to need a redeploy.
+const sql = globalForDb.__dbPool ?? healingPool(() => postgres(connectionString, {
   // Bumped 5 → 10 → 20: pages like the dashboard fan out 6 queries in parallel
   // via Promise.all, so a couple of concurrent heavy page loads alone could
   // saturate 10. A 2026-08-12 traffic burst queued past Railway's proxy
@@ -43,11 +45,10 @@ const sql = globalForDb.__dbPool ?? postgres(connectionString, {
   connection: {
     statement_timeout: 15000,
   },
-})
+}), "main")
 
 if (process.env.NODE_ENV !== "production") globalForDb.__dbPool = sql
 
-// Timed, not replaced: the proxy forwards every call and only stamps durations.
-// The raw pool stays in `globalForDb` so an HMR reload reuses the sockets, not
-// a proxy wrapped around a proxy.
-export default instrument(sql, "main")
+// The wrapped pool is what is kept, so an HMR reload reuses it as it is rather
+// than wrapping it a second time.
+export default sql
