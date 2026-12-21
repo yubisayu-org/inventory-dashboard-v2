@@ -9,6 +9,7 @@ import DataGrid, {
   type PaginationState,
 } from "@/components/DataGrid"
 import { usePaginatedFetch, type PageData } from "@/hooks/usePaginatedFetch"
+import { useRememberedValue } from "@/hooks/useRememberedValue"
 import ToggleSwitch from "@/components/ToggleSwitch"
 import SearchableSelect from "@/components/SearchableSelect"
 import SearchInput from "@/components/SearchInput"
@@ -881,7 +882,10 @@ function AddProductForm({
 }) {
   const [type, setType] = useState<PricingMethod>("overseas")
   const [name, setName] = useState("")
-  const [store, setStore] = useState("")
+  // Opens on the store last saved here: a run of products from one shop should
+  // not mean retyping the shop each time. A duplicate's store still wins, since
+  // the duplicate effect below runs after this one.
+  const [store, setStore, rememberStore] = useRememberedValue("yubisayu.lastProductStore")
   // Starts empty and is set from product_defaults.default_country_id by the effect below. It
   // used to initialise to countries[0] — the alphabetically first country, which moved whenever
   // one was renamed. Migration 052 seeded that same country as the default, so the field lands
@@ -1340,7 +1344,8 @@ function AddProductForm({
       if (!res.ok) throw new Error(json.error ?? "Failed to add")
 
       setName("")
-      setStore("")
+      // The store stays for the next product, and is what the next form opens on.
+      rememberStore(store)
       setValas("")
       setGram("")
       setProfitPct(String(productDefaults?.profitPct ?? 30))
