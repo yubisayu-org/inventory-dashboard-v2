@@ -30,7 +30,10 @@ export async function POST(req: NextRequest) {
     if (!name) return NextResponse.json({ error: "name is required" }, { status: 400 })
 
     const created = await withActor(session.user.email, (tx) =>
-      duplicateProductAsVariant(fromProductId, name, tx))
+      duplicateProductAsVariant(
+        fromProductId, name, tx,
+        typeof body.variantLabel === "string" ? body.variantLabel : null,
+      ))
     return NextResponse.json({ success: true, ...created })
   } catch (err) {
     // A name already taken is the everyday case here — the same variant gets

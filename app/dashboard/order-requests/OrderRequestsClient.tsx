@@ -1080,6 +1080,7 @@ function useDuplicateVariant(request: CatalogueRequest, onDone: () => void) {
   const [product, setProduct] = useState<ProductRow | null>(null)
   const [loadError, setLoadError] = useState("")
   const [name, setName] = useState("")
+  const [variantLabel, setVariantLabel] = useState(request.note.trim())
   const lockEvent = request.source === "whatsapp" && request.resolvedEvent !== null
   const [event, setEvent] = useState(
     (request.source === "whatsapp" ? request.resolvedEvent : request.defaultEvent) ?? "",
@@ -1126,6 +1127,8 @@ function useDuplicateVariant(request: CatalogueRequest, onDone: () => void) {
           cost: product.cost,
           profitFixed: product.profitFixed,
           price: product.price,
+          variantOf: request.productId,
+          variantLabel: variantLabel.trim(),
         }),
       })
       const productData = await productRes.json()
@@ -1145,7 +1148,7 @@ function useDuplicateVariant(request: CatalogueRequest, onDone: () => void) {
     }
   }
 
-  return { product, loadError, name, setName, lockEvent, event, setEvent, submitting, error, submit }
+  return { product, loadError, name, setName, variantLabel, setVariantLabel, lockEvent, event, setEvent, submitting, error, submit }
 }
 
 function DuplicateVariantFields({ dv, activeEvents, onClose }: {
@@ -1153,7 +1156,7 @@ function DuplicateVariantFields({ dv, activeEvents, onClose }: {
   activeEvents: string[]
   onClose: () => void
 }) {
-  const { product, loadError, name, setName, lockEvent, event, setEvent, submitting, error, submit } = dv
+  const { product, loadError, name, setName, variantLabel, setVariantLabel, lockEvent, event, setEvent, submitting, error, submit } = dv
   if (loadError) return <p className="text-xs text-red-500">{loadError}</p>
   if (!product) return <p className="text-xs text-faint">Loading…</p>
   // A locked-but-inactive event must be in the picker's own option list, or
@@ -1171,6 +1174,13 @@ function DuplicateVariantFields({ dv, activeEvents, onClose }: {
           value={name}
           onChange={(e) => setName(e.target.value)}
           className="flex-1 h-10 border border-cream-border rounded-lg px-2 text-sm bg-white"
+        />
+        <input
+          value={variantLabel}
+          onChange={(e) => setVariantLabel(e.target.value)}
+          placeholder="Variant label"
+          title="Variant label"
+          className="w-full md:w-32 h-10 shrink-0 border border-cream-border rounded-lg px-2 text-sm bg-white"
         />
         <div className="w-full md:w-32 h-10 shrink-0 px-2 rounded-lg border border-cream-border bg-surface-muted text-muted text-sm flex items-center" title="Price (copied)">
           <span>Rp</span>

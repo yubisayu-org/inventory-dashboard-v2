@@ -1,6 +1,7 @@
 import sql from "../db-pool"
 import { tsToString } from "./helpers"
 import type { DBExecutor } from "./actor"
+import { dropFamilyIfEmpty } from "./product-families"
 import type {
   ProductRow, ProductIndoRow, CountryRow, WarehouseRow, KursTierRow, TierFeeBracketRow,
 } from "./types"
@@ -64,7 +65,7 @@ export async function getProducts(): Promise<ProductRow[]> {
            p.valas, p.kurs, p.tiered_kurs, p.cargo_per_kg, p.profit_pct,
            p.pricing_method, p.flat_fee_mode,
            p.operational_fee, p.packing_fee, p.cost, p.profit_fixed,
-           p.is_active, p.created_at, p.updated_at
+           p.is_active, p.family_id, p.variant_label, p.created_at, p.updated_at
     FROM products p
     LEFT JOIN countries c ON c.id = p.country_id
     WHERE p.name != ''
@@ -94,6 +95,8 @@ export async function getProducts(): Promise<ProductRow[]> {
     cost: r.cost ?? 0,
     profitFixed: r.profit_fixed ?? 0,
     isActive: (r.is_active as boolean | undefined) ?? true,
+    familyId: (r.family_id as number | null) ?? null,
+    variantLabel: (r.variant_label as string | null) ?? null,
     createdAt: tsToString(r.created_at),
     updatedAt: tsToString(r.updated_at),
   }))
@@ -104,22 +107,39 @@ export async function getProducts(): Promise<ProductRow[]> {
  *  product, not just name/price, so the duplicate reproduces the same
  *  price under whichever pricing method the source uses. */
 export async function getProduct(id: number): Promise<ProductRow | null> {
-  const [row] = await sql`
+  const [row] = await getProductsByIds([id])
+  return row ?? null
+}
+
+/**
+ * Full pricing rows for these ids, in id order; ids with no product are left out. With
+ * `forUpdate`, the rows stay locked until the caller's transaction ends — the bulk price
+ * engine reads and writes them in one go.
+ */
+export async function getProductsByIds(
+  ids: number[],
+  db: DBExecutor = sql,
+  opts: { forUpdate?: boolean } = {},
+): Promise<ProductRow[]> {
+  if (ids.length === 0) return []
+  const rows = await db`
     SELECT p.id, p.name, p.store, p.price, p.gram,
            p.country_id, COALESCE(c.name, '') AS country_name,
            COALESCE(c.currency, '') AS country_currency,
            p.valas, p.kurs, p.tiered_kurs, p.cargo_per_kg, p.profit_pct,
            p.pricing_method, p.flat_fee_mode,
            p.operational_fee, p.packing_fee, p.cost, p.profit_fixed,
-           p.is_active, p.created_at, p.updated_at
+           p.is_active, p.family_id, p.variant_label, p.created_at, p.updated_at
     FROM products p
     LEFT JOIN countries c ON c.id = p.country_id
-    WHERE p.id = ${id}
+    WHERE p.id IN ${db(ids)}
+    ORDER BY p.id
+    ${opts.forUpdate ? db`FOR UPDATE OF p` : db``}
   `
-  return row ? mapProductRow(row) : null
+  return rows.map(mapProductRow)
 }
 
-// Shared row → ProductRow mapper for the paginated query below.
+// Shared row → ProductRow mapper for getProductsByIds and the paginated query below.
 function mapProductRow(r: Record<string, unknown>): ProductRow {
   return {
     id: r.id as number,
@@ -147,14 +167,44 @@ function mapProductRow(r: Record<string, unknown>): ProductRow {
     // Defaults true when the column is absent (e.g. products_indo mapping paths
     // that never select it) so those rows stay usable.
     isActive: (r.is_active as boolean | undefined) ?? true,
+    familyId: (r.family_id as number | null) ?? null,
+    variantLabel: (r.variant_label as string | null) ?? null,
     createdAt: tsToString(r.created_at as Date | null),
     updatedAt: tsToString(r.updated_at as Date | null),
   }
 }
 
+export interface ProductFilters {
+  search?: string
+  name?: string
+  store?: string
+  type?: string
+  country?: string
+  // "filled" = has a non-zero value; "blank" = null or 0. Undefined = no filter.
+  valas?: "filled" | "blank"
+  gram?: "filled" | "blank"
+}
+
+export interface FamilyMeta {
+  id: number
+  name: string
+  store: string
+  /** ALL members of the family, matching the filter or not. */
+  memberIds: number[]
+  variantCount: number
+  minPrice: number
+  maxPrice: number
+}
+
 export interface PaginatedProducts {
+  /** Only the products matching the filter, from the families / loose products on this page. */
   rows: ProductRow[]
+  /** TOP-LEVEL rows: a family counts as one, an unlinked product as one. */
   totalCount: number
+  /** Every family with at least one row on this page. */
+  families: Record<number, FamilyMeta>
+  /** Matching PRODUCTS (for "select all N matching"); -1 with skipCount. */
+  productCount: number
   page: number
   pageSize: number
   totalPages: number
@@ -174,38 +224,30 @@ export async function getProductStores(): Promise<string[]> {
 }
 
 /**
- * One page of products with server-side search/filter/sort. LIMIT/OFFSET keeps
- * this bounded even as the catalogue grows. Mirrors getDuplicateFormRowsPaginated.
+ * The products-list filter as a WHERE clause + positional params, shared by the list and by
+ * the bulk-price "select all N matching" resolver. The query must alias products as `p`,
+ * countries as `c` and product_families as `f`. A family's name counts as part of its
+ * variants' name, so searching "Tote" finds variants called just "Yellow M".
  */
-export async function getProductsPaginated(opts: {
-  page: number
-  pageSize: number
-  search?: string
-  name?: string
-  store?: string
-  type?: string
-  country?: string
-  // "filled" = has a non-zero value; "blank" = null or 0. Undefined = no filter.
-  valas?: "filled" | "blank"
-  gram?: "filled" | "blank"
-  sortKey?: string
-  sortDir?: "asc" | "desc"
-  skipCount?: boolean
-}): Promise<PaginatedProducts> {
-  const { page, pageSize, search, name, store, type, country, valas, gram, skipCount } = opts
-  const offset = (page - 1) * pageSize
-
+export function buildProductWhere(f: ProductFilters): { where: string; params: (string | number)[] } {
+  // Trimmed, blank ignored: the list and a bulk "select all matching" must agree on a
+  // stray space, or the bulk action reaches rows the list hid.
+  const clean = (v: string | undefined) => v?.trim() || undefined
+  const search = clean(f.search), name = clean(f.name), store = clean(f.store)
+  const type = clean(f.type), country = clean(f.country)
+  const { valas, gram } = f
   const conditions: string[] = ["p.name != ''"]
   const params: (string | number)[] = []
 
   if (search) {
     params.push(`%${search.toLowerCase()}%`)
     const p = `$${params.length}`
-    conditions.push(`(lower(p.name) LIKE ${p} OR lower(p.store) LIKE ${p} OR lower(COALESCE(c.name, '')) LIKE ${p})`)
+    conditions.push(`(lower(p.name) LIKE ${p} OR lower(p.store) LIKE ${p} OR lower(COALESCE(c.name, '')) LIKE ${p} OR lower(COALESCE(f.name, '')) LIKE ${p})`)
   }
   if (name) {
     params.push(`%${name.toLowerCase()}%`)
-    conditions.push(`lower(p.name) LIKE $${params.length}`)
+    const p = `$${params.length}`
+    conditions.push(`(lower(p.name) LIKE ${p} OR lower(COALESCE(f.name, '')) LIKE ${p})`)
   }
   if (store) {
     params.push(`%${store.toLowerCase()}%`)
@@ -267,6 +309,54 @@ export async function getProductsPaginated(opts: {
   else if (gram === "blank") conditions.push("COALESCE(p.gram, 0) = 0")
 
   const where = `WHERE ${conditions.join(" AND ")}`
+  return { where, params }
+}
+
+const PRODUCT_FROM = `FROM products p
+     LEFT JOIN countries c ON c.id = p.country_id
+     LEFT JOIN product_families f ON f.id = p.family_id`
+
+/**
+ * Ids of the products matching a filter, at most `cap` of them, plus the true number of
+ * matches so the caller can refuse when it exceeds the cap. Products only, not groups.
+ */
+export async function getProductIdsMatching(
+  f: ProductFilters,
+  cap: number,
+  db: DBExecutor = sql,
+): Promise<{ ids: number[]; total: number }> {
+  const { where, params } = buildProductWhere(f)
+  const [idRows, countRows] = await Promise.all([
+    db.unsafe(`SELECT p.id ${PRODUCT_FROM} ${where} ORDER BY p.id LIMIT ${Math.max(0, Math.floor(cap))}`, params),
+    db.unsafe(`SELECT COUNT(*)::int AS c ${PRODUCT_FROM} ${where}`, params),
+  ])
+  return { ids: idRows.map((r) => Number(r.id)), total: Number(countRows[0]?.c ?? 0) }
+}
+
+/**
+ * One page of products with server-side search/filter/sort. LIMIT/OFFSET keeps
+ * this bounded even as the catalogue grows. Mirrors getDuplicateFormRowsPaginated.
+ * Pages over TOP-LEVEL rows: a family of variants is one row, however many members it has.
+ */
+export async function getProductsPaginated(opts: {
+  page: number
+  pageSize: number
+  search?: string
+  name?: string
+  store?: string
+  type?: string
+  country?: string
+  // "filled" = has a non-zero value; "blank" = null or 0. Undefined = no filter.
+  valas?: "filled" | "blank"
+  gram?: "filled" | "blank"
+  sortKey?: string
+  sortDir?: "asc" | "desc"
+  skipCount?: boolean
+}): Promise<PaginatedProducts> {
+  const { page, pageSize, skipCount } = opts
+  const offset = (page - 1) * pageSize
+
+  const { where, params } = buildProductWhere(opts)
 
   const SORT_COLUMNS: Record<string, string> = {
     id: "p.id", name: "p.name", store: "p.store", price: "p.price",
@@ -279,49 +369,99 @@ export async function getProductsPaginated(opts: {
   }
   const sortCol = (opts.sortKey && SORT_COLUMNS[opts.sortKey]) || "p.id"
   const sortDir = opts.sortDir === "asc" ? "ASC" : "DESC"
+  // A group sorts by its lowest value going up and its highest going down, so a family sits
+  // where its best-placed member would; MIN(p.id) breaks ties so paging stays stable.
+  const agg = sortDir === "ASC" ? "MIN" : "MAX"
 
+  // Matched products -> groups (a family, or a loose product on its own) -> one page of
+  // groups -> every MATCHING product of those groups. The params are shared with the count.
   const dataQuery = sql.unsafe(
-    `SELECT p.id, p.name, p.store, p.price, p.gram,
+    `WITH matched AS (
+       SELECT p.id, ${sortCol} AS sk, COALESCE('f' || p.family_id, 'p' || p.id) AS gk
+       ${PRODUCT_FROM}
+       ${where}
+     ),
+     page_groups AS (
+       SELECT gk, ROW_NUMBER() OVER (ORDER BY ${agg}(sk) ${sortDir}, MIN(id) ${sortDir}) AS rn
+       FROM matched
+       GROUP BY gk
+       ORDER BY ${agg}(sk) ${sortDir}, MIN(id) ${sortDir}
+       LIMIT ${pageSize} OFFSET ${offset}
+     )
+     SELECT p.id, p.name, p.store, p.price, p.gram,
             p.country_id, COALESCE(c.name, '') AS country_name,
             COALESCE(c.currency, '') AS country_currency,
             p.valas, p.kurs, p.tiered_kurs, p.cargo_per_kg, p.profit_pct,
             p.pricing_method, p.flat_fee_mode,
             p.operational_fee, p.packing_fee, p.cost, p.profit_fixed,
-            p.is_active, p.created_at, p.updated_at
-     FROM products p
+            p.is_active, p.family_id, p.variant_label, p.created_at, p.updated_at
+     FROM matched m
+     JOIN page_groups g ON g.gk = m.gk
+     JOIN products p ON p.id = m.id
      LEFT JOIN countries c ON c.id = p.country_id
-     ${where}
-     ORDER BY ${sortCol} ${sortDir}, p.id ${sortDir}
-     LIMIT ${pageSize} OFFSET ${offset}`,
+     ORDER BY g.rn, p.variant_label NULLS LAST, p.name, p.id`,
     params,
   )
 
+  // Family meta covers ALL members, so it is its own query over the families on the page.
+  const loadFamilies = async (rows: ProductRow[]) => {
+    const ids = [...new Set(rows.map((r) => r.familyId).filter((x): x is number => x != null))]
+    const families: Record<number, FamilyMeta> = {}
+    if (ids.length === 0) return families
+    const famRows = await sql`
+      SELECT f.id, f.name, f.store,
+             array_agg(p.id ORDER BY p.variant_label NULLS LAST, p.name, p.id) AS member_ids,
+             COUNT(*)::int AS variant_count,
+             MIN(p.price) AS min_price, MAX(p.price) AS max_price
+      FROM product_families f
+      JOIN products p ON p.family_id = f.id
+      WHERE f.id IN ${sql(ids)}
+      GROUP BY f.id, f.name, f.store`
+    for (const r of famRows) {
+      families[r.id as number] = {
+        id: r.id as number,
+        name: r.name as string,
+        store: r.store as string,
+        memberIds: (r.member_ids as number[]).map(Number),
+        variantCount: r.variant_count as number,
+        minPrice: Number(r.min_price) || 0,
+        maxPrice: Number(r.max_price) || 0,
+      }
+    }
+    return families
+  }
+
   if (skipCount) {
-    const dataRows = await dataQuery
+    const rows = (await dataQuery).map(mapProductRow)
     return {
-      rows: dataRows.map(mapProductRow),
+      rows,
+      families: await loadFamilies(rows),
       totalCount: PRODUCTS_TOTAL_COUNT_UNCHANGED,
+      productCount: PRODUCTS_TOTAL_COUNT_UNCHANGED,
       page,
       pageSize,
       totalPages: PRODUCTS_TOTAL_COUNT_UNCHANGED,
     }
   }
 
-  // The countries join stays in the count query because the search/country
-  // filters reference c.name (a LEFT JOIN can't change the product row count).
+  // The joins stay in the count query because the search/country/family filters reference
+  // c.name / f.name (a LEFT JOIN on a single FK can't change the product row count).
   const countQuery = sql.unsafe(
-    `SELECT COUNT(*)::int AS c
-     FROM products p
-     LEFT JOIN countries c ON c.id = p.country_id
+    `SELECT COUNT(DISTINCT COALESCE('f' || p.family_id, 'p' || p.id))::int AS groups,
+            COUNT(*)::int AS products
+     ${PRODUCT_FROM}
      ${where}`,
     params,
   )
 
   const [dataRows, countRows] = await Promise.all([dataQuery, countQuery])
-  const totalCount = Number(countRows[0]?.c ?? 0)
+  const rows = dataRows.map(mapProductRow)
+  const totalCount = Number(countRows[0]?.groups ?? 0)
   return {
-    rows: dataRows.map(mapProductRow),
+    rows,
+    families: await loadFamilies(rows),
     totalCount,
+    productCount: Number(countRows[0]?.products ?? 0),
     page,
     pageSize,
     totalPages: Math.max(1, Math.ceil(totalCount / pageSize)),
@@ -358,6 +498,22 @@ export async function addProduct(data: {
     RETURNING id
   `
   return { id: row.id }
+}
+
+/** Puts a just-created product into the family of `sourceId`, with a label. A source
+ *  outside any family leaves the product alone. */
+export async function addProductToFamilyOf(
+  productId: number,
+  sourceId: number,
+  label: string | null,
+  db: DBExecutor = sql,
+): Promise<void> {
+  await db`
+    UPDATE products
+       SET family_id = src.family_id, variant_label = ${label?.trim() || null}, updated_at = NOW()
+      FROM products src
+     WHERE products.id = ${productId} AND src.id = ${sourceId} AND src.family_id IS NOT NULL
+  `
 }
 
 export async function updateProduct(
@@ -398,8 +554,63 @@ export async function updateProduct(
   `
 }
 
+/** Rows per statement in updateProducts. */
+export const PRODUCT_UPDATE_BATCH = 200
+
+/**
+ * updateProduct for many rows: the same columns, the same values, updated_at = NOW(), but
+ * PRODUCT_UPDATE_BATCH rows per statement. Row triggers (the audit log) still fire once per
+ * row. The rows travel as one jsonb parameter and jsonb_populate_recordset gives each value
+ * its column's own type, so nothing is interpolated into the SQL and no cast can drift from
+ * the schema. Keep the SET list identical to updateProduct's.
+ */
+export async function updateProducts(
+  rows: { id: number; data: Parameters<typeof updateProduct>[1] }[],
+  db: DBExecutor = sql,
+): Promise<void> {
+  for (let i = 0; i < rows.length; i += PRODUCT_UPDATE_BATCH) {
+    const chunk = rows.slice(i, i + PRODUCT_UPDATE_BATCH).map(({ id, data }) => ({
+      id,
+      name: data.name,
+      store: data.store,
+      price: data.price,
+      gram: data.gram,
+      country_id: data.countryId,
+      valas: data.valas,
+      kurs: data.kurs,
+      tiered_kurs: data.tieredKurs,
+      cargo_per_kg: data.cargoPerKg,
+      profit_pct: data.profitPct,
+      operational_fee: data.operationalFee,
+      packing_fee: data.packingFee,
+      cost: data.cost,
+      profit_fixed: data.profitFixed,
+      pricing_method: data.pricingMethod,
+      flat_fee_mode: data.flatFeeMode,
+    }))
+    await db`
+      UPDATE products p
+      SET name = v.name, store = v.store, price = v.price,
+          gram = v.gram, country_id = v.country_id,
+          valas = v.valas, kurs = v.kurs,
+          tiered_kurs = v.tiered_kurs,
+          cargo_per_kg = v.cargo_per_kg,
+          profit_pct = v.profit_pct, operational_fee = v.operational_fee,
+          packing_fee = v.packing_fee, cost = v.cost,
+          profit_fixed = v.profit_fixed,
+          pricing_method = v.pricing_method,
+          flat_fee_mode = v.flat_fee_mode, updated_at = NOW()
+      FROM jsonb_populate_recordset(NULL::products, ${db.json(chunk)}) v
+      WHERE p.id = v.id
+    `
+  }
+}
+
 export async function deleteProduct(id: number, db: DBExecutor = sql): Promise<void> {
-  await db`DELETE FROM products WHERE id = ${id}`
+  const [row] = await db<{ family_id: number | null }[]>`
+    DELETE FROM products WHERE id = ${id} RETURNING family_id`
+  // A family left with no members is deleted too, so its name can be linked again.
+  await dropFamilyIfEmpty(row?.family_id ?? null, db)
 }
 
 // ─── Kurs tiers (Tier Kurs) ────────────────────────────────────────────────
@@ -522,10 +733,7 @@ export async function getFlatFeeSettings(
  * price so a formula that computes 0 can't wipe an imported one, and the tiered
  * rate and valas fee so they survive the same early-return paths.
  */
-export async function getProductPricingContext(
-  id: number,
-  db: DBExecutor = sql,
-): Promise<{
+export interface ProductPricingContext {
   pricingMethod: PricingMethod
   flatFeeMode: FlatFeeMode
   price: number
@@ -535,7 +743,12 @@ export async function getProductPricingContext(
    *  rather than storing one resolved from a base cost of zero. */
   profitFixed: number
   countryId: number | null
-}> {
+}
+
+export async function getProductPricingContext(
+  id: number,
+  db: DBExecutor = sql,
+): Promise<ProductPricingContext> {
   const [row] = await db`
     SELECT pricing_method, flat_fee_mode, price, tiered_kurs, profit_fixed, country_id
     FROM products WHERE id = ${id}
@@ -547,6 +760,19 @@ export async function getProductPricingContext(
     tieredKurs: row?.tiered_kurs != null ? Number(row.tiered_kurs) : null,
     profitFixed: (row?.profit_fixed as number | undefined) ?? 0,
     countryId: (row?.country_id as number | null) ?? null,
+  }
+}
+
+/** The same context, from a row already loaded with getProductsByIds — for the bulk price
+ *  engine, which has every row in hand and need not read each one again. */
+export function pricingContextOf(row: ProductRow): ProductPricingContext {
+  return {
+    pricingMethod: row.pricingMethod,
+    flatFeeMode: row.flatFeeMode,
+    price: row.price,
+    tieredKurs: row.tieredKurs,
+    profitFixed: row.profitFixed,
+    countryId: row.countryId,
   }
 }
 
@@ -722,8 +948,8 @@ export async function getCountryRate(
   return { kurs: Number(row.kurs) || 0, cargoPerKg: (row.cargo_per_kg as number) ?? 0 }
 }
 
-export async function getCountries(): Promise<CountryRow[]> {
-  const rows = await sql`
+export async function getCountries(db: DBExecutor = sql): Promise<CountryRow[]> {
+  const rows = await db`
     SELECT id, name, currency, kurs, flat_kurs, cargo_per_kg, created_at, updated_at
     FROM countries ORDER BY name
   `
