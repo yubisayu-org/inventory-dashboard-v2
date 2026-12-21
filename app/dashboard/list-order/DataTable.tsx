@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { FormRow, SheetOptions, ProductRow } from "@/lib/db"
 import { usePaginatedFetch, type PageData } from "@/hooks/usePaginatedFetch"
 import { useSheetOptions } from "@/hooks/useSheetOptions"
+import { useRememberedValue } from "@/hooks/useRememberedValue"
 import CopyInvoiceButton from "@/components/CopyInvoiceButton"
 import { fmt, displayIg } from "@/lib/format"
 import { rowsFromForm, type OrderFormMode } from "@/lib/order-rows"
@@ -1357,7 +1358,10 @@ function AddOrderForm({ options, onOrderAdded, onCancel }: {
   onOrderAdded: () => void
   onCancel?: () => void
 }) {
-  const [event, setEvent] = useState("")
+  // The event last saved through this form, while it is still open.
+  const [event, setEvent, rememberEvent] = useRememberedValue(
+    "yubisayu.lastOrderEvent", options ? options.activeEvents : null,
+  )
   // The side that does NOT repeat: the customer when entering one person's
   // several items, the item when entering one item's several customers.
   const [mode, setMode] = useState<OrderFormMode>("byCustomer")
@@ -1448,7 +1452,9 @@ function AddOrderForm({ options, onOrderAdded, onCancel }: {
       if (!res.ok) { const d = await res.json(); throw new Error(d.error ?? "Failed to save") }
       const count = lines.length
       setFeedback({ type: "success", message: `${count} order${count === 1 ? "" : "s"} added` })
-      setEvent(""); setCustomer(""); setFixedItem(""); setLines([newAddLine()])
+      // The event stays: the next order is most likely for the same one.
+      rememberEvent(event)
+      setCustomer(""); setFixedItem(""); setLines([newAddLine()])
       onOrderAdded()
     } catch (err) {
       setFeedback({ type: "error", message: err instanceof Error ? err.message : "Failed to save" })
