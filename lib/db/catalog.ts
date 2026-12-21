@@ -495,6 +495,22 @@ export async function addProduct(data: {
   return { id: row.id }
 }
 
+/** Puts a just-created product into the family of `sourceId`, with a label. A source
+ *  outside any family leaves the product alone. */
+export async function addProductToFamilyOf(
+  productId: number,
+  sourceId: number,
+  label: string | null,
+  db: DBExecutor = sql,
+): Promise<void> {
+  await db`
+    UPDATE products
+       SET family_id = src.family_id, variant_label = ${label?.trim() || null}, updated_at = NOW()
+      FROM products src
+     WHERE products.id = ${productId} AND src.id = ${sourceId} AND src.family_id IS NOT NULL
+  `
+}
+
 export async function updateProduct(
   id: number,
   data: {

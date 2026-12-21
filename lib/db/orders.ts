@@ -1570,19 +1570,21 @@ export async function duplicateProductAsVariant(
   fromProductId: number,
   name: string,
   db: DBExecutor = sql,
+  variantLabel: string | null = null,
 ): Promise<{ id: number; price: number }> {
   const wanted = name.trim()
+  const label = variantLabel?.trim() || null
   if (!wanted) throw new Error("A name is required")
 
   const [row] = (await db`
     INSERT INTO products (
       name, store, price, gram, country_id, valas, kurs, cargo_per_kg,
       profit_pct, operational_fee, packing_fee, cost, profit_fixed,
-      is_active, pricing_method, tiered_kurs, flat_fee_mode
+      is_active, pricing_method, tiered_kurs, flat_fee_mode, family_id, variant_label
     )
     SELECT ${wanted}, store, price, gram, country_id, valas, kurs, cargo_per_kg,
            profit_pct, operational_fee, packing_fee, cost, profit_fixed,
-           is_active, pricing_method, tiered_kurs, flat_fee_mode
+           is_active, pricing_method, tiered_kurs, flat_fee_mode, family_id, ${label}
       FROM products WHERE id = ${fromProductId}
     RETURNING id, price
   `) as unknown as { id: number; price: number }[]

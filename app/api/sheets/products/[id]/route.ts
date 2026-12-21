@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
 import { requireSession, requireOwner } from "@/lib/api"
-import { deleteProduct, setProductActive, getProduct, withActor } from "@/lib/db"
+import {
+  deleteProduct, setProductActive, getProduct, setVariantLabel, unlinkFromFamily, withActor,
+} from "@/lib/db"
 import { PricingInputError } from "@/lib/pricing-server"
 import { saveProduct, FamilyStoreError } from "@/lib/product-save-server"
 
@@ -44,13 +46,23 @@ export async function PATCH(req: NextRequest, { params }: Params) {
 
   try {
     const body = await req.json()
-    if (typeof body.isActive !== "boolean") {
-      return NextResponse.json({ error: "isActive (boolean) is required" }, { status: 400 })
+    const hasActive = typeof body.isActive === "boolean"
+    const hasLabel = body.variantLabel === null || typeof body.variantLabel === "string"
+    const unlink = body.unlinkFamily === true
+    if (!hasActive && !hasLabel && !unlink) {
+      return NextResponse.json(
+        { error: "isActive, variantLabel or unlinkFamily is required" },
+        { status: 400 },
+      )
     }
-    await withActor(session.user.email, (tx) => setProductActive(id, body.isActive, tx))
+    await withActor(session.user.email, async (tx) => {
+      if (hasActive) await setProductActive(id, body.isActive, tx)
+      if (hasLabel) await setVariantLabel(id, body.variantLabel?.trim() || null, tx)
+      if (unlink) await unlinkFromFamily(id, tx)
+    })
     return NextResponse.json({ success: true })
   } catch (err) {
-    console.error("Failed to toggle product active:", err)
+    console.error("Failed to update product:", err)
     return NextResponse.json({ error: "Failed to update product" }, { status: 500 })
   }
 }
