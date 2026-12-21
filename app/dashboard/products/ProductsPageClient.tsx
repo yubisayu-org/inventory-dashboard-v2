@@ -14,6 +14,7 @@ import SelectionActionBar from "@/components/SelectionActionBar"
 import {
   buildListItems, familyCheckState, toggleFamily, toggleProduct, togglePage, pageAllSelected,
   pageProductIds, bulkTarget, priceRange, hiddenVariantCount, productFiltersFrom,
+  effectiveSelection, hiddenVariantsNote, selectionCount,
   type ListItem, type CheckState,
 } from "@/lib/product-list-items"
 import { LinkVariantsDialog, FamilyMenu, FamilyEditDialog } from "./FamilyDialogs"
@@ -400,18 +401,19 @@ export default function ProductsPageClient() {
 
   const listItems = useMemo(() => buildListItems(data, families), [data, families])
 
-  // While "all matching" is on, every matching row on screen reads as ticked, whether or not
-  // its id was ticked by hand (it may never have been: the rows are on another page).
+  // What the screen shows as ticked — exactly what the bulk target will touch. Under "all
+  // matching" that is the visible matching products only (the filter never reaches a member
+  // the search hid), whatever was ticked by hand. See effectiveSelection.
   const effectiveSelected = useMemo(
-    () => (selectAllMatching ? new Set([...selectedIds, ...data.map((r) => r.id)]) : selectedIds),
-    [selectAllMatching, selectedIds, data],
+    () => effectiveSelection({ selected: selectedIds, selectAllMatching, items: listItems }),
+    [selectAllMatching, selectedIds, listItems],
   )
   // Any tick by hand ends "all matching", starting from what the page showed as ticked.
   const changeSelection = useCallback((fn: (s: Set<number>) => Set<number>) => {
     setSelectedIds(fn(effectiveSelected))
     setSelectAllMatching(false)
   }, [effectiveSelected])
-  const selectionCount = selectAllMatching ? productCount : selectedIds.size
+  const barCount = selectionCount({ selected: selectedIds, selectAllMatching, productCount })
   const currentFilters = useMemo(() => productFiltersFrom(globalFilter, fetchFilters), [globalFilter, fetchFilters])
   const selectionTarget = useCallback(
     () => bulkTarget({ selectAllMatching, filters: currentFilters, selected: selectedIds }),
@@ -809,9 +811,7 @@ export default function ProductsPageClient() {
   const renderVariants = (item: ListItem, layout: ExpandedLayout) => {
     const fam = item.family
     if (!fam) return null
-    const hidden = hiddenVariantCount(fam)
-    const shown = new Set(fam.rows.map((r) => r.id))
-    const hiddenTicked = fam.memberIds.some((id) => !shown.has(id) && effectiveSelected.has(id))
+    const hiddenNote = hiddenVariantsNote(fam, effectiveSelected)
     const nameAt = layout.columnIds.indexOf("name")
     return (
       <table className="w-full text-sm" style={{ tableLayout: "fixed" }}>
@@ -834,15 +834,11 @@ export default function ProductsPageClient() {
               ))}
             </tr>
           ))}
-          {hidden > 0 && (
+          {hiddenNote && (
             <tr>
               {nameAt > 0 && <td colSpan={nameAt} />}
               <td colSpan={layout.columnIds.length - Math.max(0, nameAt)} className="px-4 py-2.5 text-xs text-faint italic">
-                <span className="pl-4">
-                  {hiddenTicked
-                    ? `${hidden} variant${hidden === 1 ? "" : "s"} hidden by the search, ticked with the family`
-                    : `${hidden} variant${hidden === 1 ? "" : "s"} hidden by the search, not selected`}
-                </span>
+                <span className="pl-4">{hiddenNote}</span>
               </td>
             </tr>
           )}
@@ -1064,10 +1060,10 @@ export default function ProductsPageClient() {
         />
       )}
 
-      {selectionCount > 0 && (
+      {barCount > 0 && (
         <SelectionActionBar
           reserveFab
-          count={selectionCount}
+          count={barCount}
           onClear={clearSelection}
           actions={[
             {

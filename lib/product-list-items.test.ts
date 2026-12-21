@@ -4,6 +4,7 @@ import type { ProductRow, FamilyMeta } from "./db"
 import {
   buildListItems, familyCheckState, toggleFamily, toggleProduct, togglePage, pageAllSelected,
   pageProductIds, bulkTarget, priceRange, hiddenVariantCount, productFiltersFrom,
+  effectiveSelection, hiddenVariantsNote, selectionCount,
 } from "./product-list-items"
 
 function row(id: number, over: Partial<ProductRow> = {}): ProductRow {
@@ -173,4 +174,42 @@ test("the list's search and filters become ProductFilters, empty ones dropped", 
   assert.deepEqual(productFiltersFrom("", {}), {})
   // valas / gram only take their two legal values.
   assert.deepEqual(productFiltersFrom("", { gram: "maybe" }), {})
+})
+
+// ── what the screen shows as selected ─────────────────────────────────────
+
+test("without all-matching, the screen shows exactly the ticked ids", () => {
+  const items = buildListItems([row(1), row(4, { familyId: 7 })], { 7: fam(7, [4, 5, 6]) })
+  const sel = new Set([4, 5, 6, 9])
+  assert.deepEqual([...effectiveSelection({ selected: sel, selectAllMatching: false, items })], [4, 5, 6, 9])
+})
+
+test("under all-matching, only the visible matching products read as selected, hidden members never", () => {
+  // The header box ticked the whole page first, hidden members 5 and 6 included.
+  const items = buildListItems([row(1), row(4, { familyId: 7 })], { 7: fam(7, [4, 5, 6]) })
+  const ticked = togglePage(new Set(), items)
+  assert.deepEqual([...ticked].sort(), [1, 4, 5, 6])
+  const shown = effectiveSelection({ selected: ticked, selectAllMatching: true, items })
+  assert.deepEqual([...shown].sort(), [1, 4])
+  // So the family box is honest: some of the family, not all of it.
+  assert.equal(familyCheckState(shown, items[1].family!.memberIds), "indeterminate")
+  assert.equal(hiddenVariantsNote(items[1].family!, shown), "2 variants hidden by the search, not selected")
+  // ...which is what the target says: the filter, which only matches the visible ones.
+  assert.deepEqual(bulkTarget({ selectAllMatching: true, filters: { search: "x" }, selected: ticked }), { filters: { search: "x" } })
+})
+
+test("the hidden line says ticked only when a hidden member really is", () => {
+  const items = buildListItems([row(4, { familyId: 7 })], { 7: fam(7, [4, 5]) })
+  const f = items[0].family!
+  assert.equal(hiddenVariantsNote(f, new Set([4])), "1 variant hidden by the search, not selected")
+  assert.equal(hiddenVariantsNote(f, new Set([4, 5])), "1 variant hidden by the search, ticked with the family")
+  const all = buildListItems([row(4, { familyId: 7 }), row(5, { familyId: 7 })], { 7: fam(7, [4, 5]) })
+  assert.equal(hiddenVariantsNote(all[0].family!, new Set()), null)
+})
+
+test("the bar counts what the target will touch", () => {
+  // Ticked ids, hidden members included, are what { ids } sends.
+  assert.equal(selectionCount({ selected: new Set([4, 5, 6]), selectAllMatching: false, productCount: 200 }), 3)
+  // All-matching sends the filter, which resolves to the matching products.
+  assert.equal(selectionCount({ selected: new Set([4, 5, 6]), selectAllMatching: true, productCount: 200 }), 200)
 })

@@ -109,6 +109,42 @@ export function togglePage(selected: Set<number>, items: ListItem[]): Set<number
 }
 
 /**
+ * What the screen shows as selected, which must be what the bulk target will touch.
+ * Normally that is the ticked ids, a family's hidden members included (an `{ ids }` target
+ * sends them). Under "select all matching" the target is the filter, and a filter never
+ * reaches a member the search hid, so only the visible matching products read as selected —
+ * whatever the header box ticked before. A family with hidden members then reads
+ * indeterminate, which is the truth.
+ */
+export function effectiveSelection(opts: {
+  selected: Set<number>
+  selectAllMatching: boolean
+  items: ListItem[]
+}): Set<number> {
+  if (!opts.selectAllMatching) return opts.selected
+  return new Set(opts.items.flatMap((i) => (i.family ? i.family.rows.map((r) => r.id) : [i.id])))
+}
+
+/** The line under an expanded family whose search hid some members; null when none are. */
+export function hiddenVariantsNote(family: FamilyItem, shownSelected: Set<number>): string | null {
+  const hidden = hiddenVariantCount(family)
+  if (hidden === 0) return null
+  const shown = new Set(family.rows.map((r) => r.id))
+  const ticked = family.memberIds.some((id) => !shown.has(id) && shownSelected.has(id))
+  const n = `${hidden} variant${hidden === 1 ? "" : "s"} hidden by the search`
+  return ticked ? `${n}, ticked with the family` : `${n}, not selected`
+}
+
+/** The selection bar's count: the products the bulk target names. */
+export function selectionCount(opts: {
+  selected: Set<number>
+  selectAllMatching: boolean
+  productCount: number
+}): number {
+  return opts.selectAllMatching ? opts.productCount : opts.selected.size
+}
+
+/**
  * What a bulk price action applies to: a family's own button names the family; "select all
  * matching" names the filters (the server resolves them); otherwise the ticked ids.
  */
