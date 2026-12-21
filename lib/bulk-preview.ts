@@ -116,6 +116,15 @@ export function excludeIdsFor(rows: BulkPriceRow[], excluded: Set<number>): numb
   return rows.filter((r) => excluded.has(r.id)).map((r) => r.id).sort((a, b) => a - b)
 }
 
+/**
+ * Confirm's target: exactly the products the preview showed, by id. The server then writes
+ * those rows and no others, whatever was created, joined or left the filter since; it still
+ * recomputes each from its current state. Uses every row of the dry run, not the page shown.
+ */
+export function confirmTarget(rows: BulkPriceRow[]): { ids: number[] } {
+  return { ids: [...new Set(rows.map((r) => r.id))].sort((a, b) => a - b) }
+}
+
 export function toggleExcluded(excluded: Set<number>, id: number): Set<number> {
   const next = new Set(excluded)
   if (next.has(id)) next.delete(id)

@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import type { BulkPriceRow } from "./db/bulk-price"
 import type { ProductRow, FamilyMeta } from "./db"
 import {
-  parseValas, resultPill, previewTotals, totalsLine, excludeIdsFor, previewPage, tickAllState,
+  parseValas, resultPill, previewTotals, totalsLine, excludeIdsFor, confirmTarget, previewPage, tickAllState,
   toggleAll, toggleExcluded, canConfirm, sharedValas, sharedCurrency, knownTargetRows, productsLabel, savedMessage,
   TIER_RATE_NOTE, PREVIEW_PAGE_SIZE,
 } from "./bulk-preview"
@@ -132,6 +132,17 @@ test("excludeIdsFor: exactly the unticked ids among the rows, sorted", () => {
   const rows = [up(3), up(1), up(2)]
   assert.deepEqual(excludeIdsFor(rows, new Set([3, 1, 42])), [1, 3])
   assert.deepEqual(excludeIdsFor(rows, none), [])
+})
+
+// ── confirmTarget ─────────────────────────────────────────────────────────
+
+test("confirmTarget: every row the dry run returned, by id — more than one preview page, skipped and left-out included", () => {
+  const rows = Array.from({ length: PREVIEW_PAGE_SIZE * 2 + 3 }, (_, i) => up(200 - i))
+  rows.push(skipped(7), row(5, { status: "excluded" }))
+  const { ids } = confirmTarget(rows)
+  assert.equal(ids.length, rows.length)
+  assert.deepEqual(ids, [...ids].sort((a, b) => a - b))
+  assert.deepEqual(confirmTarget([up(2), up(2)]), { ids: [2] })
 })
 
 // ── ticking ───────────────────────────────────────────────────────────────

@@ -62,6 +62,16 @@ export class BulkPriceError extends Error {}
 export const BULK_PRICE_MAX = 5000
 
 const NO_COUNTRY_REASON = "No country, so no store price in a foreign currency"
+const NO_VALAS_REASON = "No store price (valas) — open it to fix"
+const NO_RATE_REASON = "No rate — open it to fix"
+
+/** Whether the price is computed from valas: Profit Margin always (from the row's own rate
+ *  when it has no country), the fee and Rate methods when they have a country. Target Price
+ *  keeps its typed price and the rupiah modes price from cost, so a missing valas is normal. */
+function pricedFromValas(row: ProductRow): boolean {
+  if (row.pricingMethod === "overseas") return true
+  return row.countryId != null && ["tier_fee", "flat_fee", "tier_kurs", "flat_kurs"].includes(row.pricingMethod)
+}
 
 function tooMany(count: number): BulkPriceError {
   return new BulkPriceError(`${count} is more than ${BULK_PRICE_MAX} products; narrow the filter`)
@@ -153,9 +163,11 @@ export async function runBulkPrice(
   },
   tx: DBExecutor,
 ): Promise<BulkPriceResult> {
-  const { action, valas, dryRun } = opts
+  const { action, dryRun } = opts
   if (action !== "reprice" && action !== "set_valas") throw new BulkPriceError("Unknown action")
   const setValas = action === "set_valas"
+  // To the cent, as NUMERIC(12,2) stores it, so the price is the one the stored valas gives.
+  const valas = typeof opts.valas === "number" ? Math.round(opts.valas * 100) / 100 : opts.valas
   if (setValas && (typeof valas !== "number" || !Number.isFinite(valas) || valas <= 0)) {
     throw new BulkPriceError("Enter a store price above 0")
   }
@@ -188,6 +200,15 @@ export async function runBulkPrice(
     }
 
     const country = row.countryId != null ? countries.get(row.countryId) : undefined
+    // A price worked out from valas × rate collapses to its fees when either is 0. The modal
+    // would show that as a blank to fix; a bulk run must not write it unseen.
+    if (pricedFromValas(row)) {
+      const effValas = setValas ? (valas as number) : row.valas
+      if (!(effValas > 0)) return { result: { ...untouched, status: "skipped", reason: NO_VALAS_REASON } }
+      if (row.pricingMethod === "overseas" && !((country?.kurs ?? row.kurs) > 0)) {
+        return { result: { ...untouched, status: "skipped", reason: NO_RATE_REASON } }
+      }
+    }
     const body = buildProductSaveBody(
       { ...draftFromRow(row), ...(setValas ? { valas: valas as number } : {}) },
       { row, country: country ? { kurs: country.kurs, cargoPerKg: country.cargoPerKg } : null, profitMarginRoundTo },

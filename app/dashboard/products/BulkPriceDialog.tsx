@@ -2,8 +2,8 @@
 
 // The bulk price dialog: Reprice, or Set store price, over a family, a ticked selection or
 // every product matching the filter. It opens on a dry run — the server prices every row
-// exactly as saving it in the edit modal would, and writes nothing — then Confirm sends the
-// same request for real, less the rows the owner unticked. The server recomputes from the
+// exactly as saving it in the edit modal would, and writes nothing — then Confirm sends those
+// same products by id, less the rows the owner unticked. The server recomputes from the
 // rows as they are by then, so a stale preview can't store a stale price.
 //
 // The arithmetic (pills, totals, what Confirm sends and when) is lib/bulk-preview.ts.
@@ -11,7 +11,7 @@
 import { useEffect, useRef, useState } from "react"
 import type { BulkPriceResult, BulkPriceRow, BulkTarget } from "@/lib/db/bulk-price"
 import {
-  parseValas, resultPill, previewTotals, totalsLine, excludeIdsFor, previewPage, tickAllState,
+  parseValas, resultPill, previewTotals, totalsLine, excludeIdsFor, confirmTarget, previewPage, tickAllState,
   toggleAll, toggleExcluded, canTick, canConfirm, productsLabel, type BulkAction, type PillTone,
 } from "@/lib/bulk-preview"
 import Button from "@/components/Button"
@@ -143,10 +143,10 @@ export default function BulkPriceDialog({ action, target, currentValas = null, k
       const res = await fetch("/api/sheets/products/bulk-price", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        // The target the preview was priced for, its valas, and exactly the unticked rows.
+        // The products the preview showed (not the filter again), its valas, and the unticked rows.
         body: JSON.stringify({
           action,
-          target,
+          target: confirmTarget(rows),
           ...(preview.valas !== undefined ? { valas: preview.valas } : {}),
           excludeIds: excludeIdsFor(rows, excluded),
           dryRun: false,

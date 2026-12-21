@@ -520,3 +520,98 @@ test("orders keep their unit price", async () => {
   const [order] = await sql<{ unit_price: number }[]>`SELECT unit_price FROM orders WHERE product_id = ${ordProductId}`
   assert.equal(order.unit_price, 77777)
 })
+
+// ── final-review fixes ────────────────────────────────────────────────────
+
+/** A product inserted inside the caller's (rolled-back) transaction. */
+async function insertRaw(
+  tx: DBExecutor,
+  name: string,
+  f: { method: string; countryId: number | null; valas: number; kurs: number; price: number; gram?: number },
+): Promise<number> {
+  const [r] = await tx<{ id: number }[]>`
+    INSERT INTO products (name, store, price, gram, country_id, valas, kurs, cargo_per_kg, pricing_method)
+    VALUES (${name}, ${MIX}, ${f.price}, ${f.gram ?? 500}, ${f.countryId}, ${f.valas}, ${f.kurs}, 150000, ${f.method})
+    RETURNING id`
+  return r.id
+}
+
+test("confirm with the dry run's ids leaves a product that appeared since untouched", async () => {
+  await rolledBack(async (tx) => {
+    const dry = await runBulkPrice({ action: "reprice", target: { filters: { store: MIX } }, dryRun: true }, tx)
+    const seen = dry.rows.map((r) => r.id)
+    const late = await insertRaw(tx, `${TAG} late`, { method: "overseas", countryId, valas: 1000, kurs: COUNTRY.kurs, price: 1 })
+    const applied = await runBulkPrice({ action: "reprice", target: { ids: seen }, dryRun: false }, tx)
+    assert.deepEqual(applied.rows.map((r) => r.id), seen)
+    const [row] = await tx`SELECT price FROM products WHERE id = ${late}`
+    assert.equal(row.price, 1)
+  })
+})
+
+test("an id deleted since the preview is ignored, not fatal", async () => {
+  await rolledBack(async (tx) => {
+    const gone = await insertRaw(tx, `${TAG} gone`, { method: "overseas", countryId, valas: 1000, kurs: COUNTRY.kurs, price: 1 })
+    await tx`DELETE FROM products WHERE id = ${gone}`
+    const result = await runBulkPrice({ action: "reprice", target: { ids: [gone, mix.home] }, dryRun: false }, tx)
+    assert.deepEqual(result.rows.map((r) => r.id), [mix.home])
+  })
+})
+
+test("a row with no store price is skipped, not collapsed to its fees", async () => {
+  const note = "No store price (valas) — open it to fix"
+  for (const dryRun of [true, false]) {
+    await rolledBack(async (tx) => {
+      const noCountry = await insertRaw(tx, `${TAG} nocountry`, { method: "overseas", countryId: null, valas: 0, kurs: 0, price: 385000 })
+      const noValas = await insertRaw(tx, `${TAG} novalas`, { method: "overseas", countryId, valas: 0, kurs: COUNTRY.kurs, price: 385000 })
+      const feeNoValas = await insertRaw(tx, `${TAG} feenovalas`, { method: "tier_fee", countryId, valas: 0, kurs: COUNTRY.kurs, price: 385000 })
+      const ownRate = await insertRaw(tx, `${TAG} ownrate`, { method: "overseas", countryId: null, valas: 50, kurs: 110, price: 1 })
+      const ids = [noCountry, noValas, feeNoValas, ownRate, mix.rupiah, mix.home]
+      const result = await runBulkPrice({ action: "reprice", target: { ids }, dryRun }, tx)
+      for (const id of [noCountry, noValas, feeNoValas]) {
+        const r = statusOf(result, id)
+        assert.equal(r.status, "skipped")
+        assert.equal(r.reason, note)
+        assert.equal(r.priceAfter, 385000)
+      }
+      assert.equal(statusOf(result, ownRate).status, "price_changed")
+      assert.notEqual(statusOf(result, mix.rupiah).status, "skipped")
+      assert.notEqual(statusOf(result, mix.home).status, "skipped")
+      const stored = await tx`SELECT id, price FROM products WHERE id IN ${tx([noCountry, noValas, feeNoValas])}`
+      for (const s of stored) assert.equal(s.price, 385000)
+    })
+  }
+})
+
+test("an overseas row with a store price but no rate is skipped too", async () => {
+  await rolledBack(async (tx) => {
+    const id = await insertRaw(tx, `${TAG} norate`, { method: "overseas", countryId: null, valas: 50, kurs: 0, price: 385000 })
+    const result = await runBulkPrice({ action: "reprice", target: { ids: [id] }, dryRun: true }, tx)
+    assert.equal(statusOf(result, id).status, "skipped")
+    assert.equal(statusOf(result, id).reason, "No rate — open it to fix")
+  })
+})
+
+test("the store price is rounded to the cent before it is priced", async () => {
+  const home = (await getProductsByIds([mix.home]))[0]
+  const priceAt = (v: number) => calcAbroadPrice({
+    valas: v, kurs: COUNTRY.kurs, gram: home.gram, cargoPerKg: COUNTRY.cargoPerKg,
+    profitPct: home.profitPct, operationalFee: home.operationalFee, packingFee: home.packingFee, roundTo,
+  }).price
+  // A raw valas whose price differs from its cent-rounded neighbour's.
+  let raw = 0
+  for (let v = 100; v < 20000 && !raw; v += 0.013) {
+    const r = Math.round(v * 100) / 100
+    if (Math.abs(v * 1000 - Math.round(v * 1000)) < 1e-6 && priceAt(v) !== priceAt(r)) raw = Math.round(v * 1000) / 1000
+  }
+  assert.ok(raw, "found a valas that straddles a rounding step")
+  const cents = Math.round(raw * 100) / 100
+  await rolledBack(async (tx) => {
+    const a = await runBulkPrice({ action: "set_valas", valas: raw, target: { ids: [mix.home] }, dryRun: true }, tx)
+    const b = await runBulkPrice({ action: "set_valas", valas: cents, target: { ids: [mix.home] }, dryRun: true }, tx)
+    assert.equal(statusOf(a, mix.home).priceAfter, statusOf(b, mix.home).priceAfter)
+    await runBulkPrice({ action: "set_valas", valas: raw, target: { ids: [mix.home] }, dryRun: false }, tx)
+    const [row] = await tx`SELECT price, valas FROM products WHERE id = ${mix.home}`
+    assert.equal(Number(row.valas), cents)
+    assert.equal(row.price, priceAt(cents))
+  })
+})
