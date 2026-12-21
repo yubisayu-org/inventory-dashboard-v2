@@ -34,9 +34,14 @@ function buildInvoiceMessage(
         ? Math.round(invoice.estimasiOngkir / totals.weightKg)
         : 0
 
-  const biayaLainnyaBlock = invoice.biayaLainnya !== 0
-    ? `\nBiaya Lainnya: Rp ${formatIdrNumber(invoice.biayaLainnya)}`
-    : ""
+  // A negative adjustment takes money off the total, so it is a discount and
+  // says so — the same wording InvoiceSummary shows on screen.
+  const biayaLainnyaBlock =
+    invoice.biayaLainnya > 0
+      ? `\nBiaya Lainnya: Rp ${formatIdrNumber(invoice.biayaLainnya)}`
+      : invoice.biayaLainnya < 0
+        ? `\nDiskon: - Rp ${formatIdrNumber(Math.abs(invoice.biayaLainnya))}`
+        : ""
 
   return fillTemplate(template, {
     eventId: event.eventId,
