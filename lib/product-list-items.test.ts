@@ -1,0 +1,176 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import type { ProductRow, FamilyMeta } from "./db"
+import {
+  buildListItems, familyCheckState, toggleFamily, toggleProduct, togglePage, pageAllSelected,
+  pageProductIds, bulkTarget, priceRange, hiddenVariantCount, productFiltersFrom,
+} from "./product-list-items"
+
+function row(id: number, over: Partial<ProductRow> = {}): ProductRow {
+  return {
+    id, name: `Product ${id}`, store: "Store", price: 100_000, gram: 500,
+    countryId: 1, countryName: "Japan", countryCurrency: "JPY",
+    valas: 1000, kurs: 110, tieredKurs: null, cargoPerKg: 0, profitPct: 30,
+    operationalFee: 5000, packingFee: 5000, cost: 0, profitFixed: 0,
+    flatFeeMode: "fixed", pricingMethod: "overseas", isActive: true,
+    familyId: null, variantLabel: null, createdAt: "", updatedAt: "",
+    ...over,
+  }
+}
+
+function fam(id: number, memberIds: number[], over: Partial<FamilyMeta> = {}): FamilyMeta {
+  return {
+    id, name: `Family ${id}`, store: "Longchamp", memberIds, variantCount: memberIds.length,
+    minPrice: 100_000, maxPrice: 100_000, ...over,
+  }
+}
+
+// ── buildListItems ────────────────────────────────────────────────────────
+
+test("a loose product is its own item, in the server's order", () => {
+  const items = buildListItems([row(3), row(1), row(2)], {})
+  assert.deepEqual(items.map((i) => i.id), [3, 1, 2])
+  assert.equal(items[0].family, undefined)
+})
+
+test("a family's rows fold into one item with a negative id, keeping the server's order", () => {
+  const rows = [
+    row(9),
+    row(4, { familyId: 7, name: "Le Pliage Black", variantLabel: "Black", pricingMethod: "tier_kurs", countryName: "France", valas: 145, gram: 300 }),
+    row(5, { familyId: 7, name: "Le Pliage Navy", variantLabel: "Navy", pricingMethod: "overseas", valas: 150 }),
+    row(2),
+  ]
+  const items = buildListItems(rows, { 7: fam(7, [4, 5, 6], { name: "Le Pliage", store: "Longchamp", minPrice: 90_000, maxPrice: 120_000 }) })
+  assert.deepEqual(items.map((i) => i.id), [9, -7, 2])
+  const f = items[1]
+  assert.equal(f.name, "Le Pliage")
+  assert.equal(f.store, "Longchamp")
+  assert.equal(f.price, 90_000)
+  // The first matching variant's method / country / valas / gram.
+  assert.equal(f.pricingMethod, "tier_kurs")
+  assert.equal(f.countryName, "France")
+  assert.equal(f.valas, 145)
+  assert.equal(f.gram, 300)
+  assert.equal(f.variantLabel, null)
+  assert.ok(f.family)
+  assert.deepEqual(f.family.rows.map((r) => r.id), [4, 5])
+  assert.deepEqual(f.family.memberIds, [4, 5, 6])
+  assert.equal(f.family.variantCount, 3)
+})
+
+test("a family item is active while any of its variants is", () => {
+  const rows = [row(1, { familyId: 2, isActive: false }), row(3, { familyId: 2, isActive: true })]
+  assert.equal(buildListItems(rows, { 2: fam(2, [1, 3]) })[0].isActive, true)
+  const off = [row(1, { familyId: 2, isActive: false }), row(3, { familyId: 2, isActive: false })]
+  assert.equal(buildListItems(off, { 2: fam(2, [1, 3]) })[0].isActive, false)
+})
+
+test("a row whose family meta is missing stays a loose product rather than vanishing", () => {
+  const items = buildListItems([row(1, { familyId: 99 })], {})
+  assert.deepEqual(items.map((i) => i.id), [1])
+  assert.equal(items[0].family, undefined)
+})
+
+test("hidden variants are the family's members that did not match", () => {
+  const items = buildListItems([row(4, { familyId: 7 })], { 7: fam(7, [4, 5, 6]) })
+  assert.equal(hiddenVariantCount(items[0].family!), 2)
+  const all = buildListItems([row(4, { familyId: 7 }), row(5, { familyId: 7 })], { 7: fam(7, [4, 5]) })
+  assert.equal(hiddenVariantCount(all[0].family!), 0)
+})
+
+// ── priceRange ────────────────────────────────────────────────────────────
+
+test("a price range only when the variants' prices differ", () => {
+  assert.equal(priceRange(fam(1, [1, 2], { minPrice: 5_000, maxPrice: 5_000 })), null)
+  assert.deepEqual(priceRange(fam(1, [1, 2], { minPrice: 5_150_000, maxPrice: 5_300_000 })), [5_150_000, 5_300_000])
+})
+
+// ── ticking ───────────────────────────────────────────────────────────────
+
+test("a family reads checked, indeterminate or unchecked from its members", () => {
+  assert.equal(familyCheckState(new Set([1, 2, 3]), [1, 2, 3]), "checked")
+  assert.equal(familyCheckState(new Set([2]), [1, 2, 3]), "indeterminate")
+  assert.equal(familyCheckState(new Set([9]), [1, 2, 3]), "unchecked")
+  assert.equal(familyCheckState(new Set([1]), []), "unchecked")
+})
+
+test("ticking a family ticks every member, the ones hidden by the search too", () => {
+  // Only 4 matched the search; 5 and 6 are hidden members.
+  const items = buildListItems([row(4, { familyId: 7 })], { 7: fam(7, [4, 5, 6]) })
+  const next = toggleFamily(new Set([1]), items[0].family!.memberIds)
+  assert.deepEqual([...next].sort(), [1, 4, 5, 6])
+})
+
+test("toggling a partly ticked family ticks the rest; a fully ticked one unticks all", () => {
+  assert.deepEqual([...toggleFamily(new Set([4]), [4, 5, 6])].sort(), [4, 5, 6])
+  assert.deepEqual([...toggleFamily(new Set([4, 5, 6, 9]), [4, 5, 6])], [9])
+})
+
+test("toggling never mutates the set it was given", () => {
+  const s = new Set([1])
+  toggleFamily(s, [2, 3])
+  toggleProduct(s, 1)
+  togglePage(s, buildListItems([row(5)], {}))
+  assert.deepEqual([...s], [1])
+})
+
+test("toggling a product flips just that id", () => {
+  assert.deepEqual([...toggleProduct(new Set([1, 2]), 2)], [1])
+  assert.deepEqual([...toggleProduct(new Set([1]), 2)].sort(), [1, 2])
+})
+
+test("the page is all selected only when every loose product and every family member is", () => {
+  const items = buildListItems(
+    [row(1), row(4, { familyId: 7 })],
+    { 7: fam(7, [4, 5]) },
+  )
+  assert.equal(pageAllSelected(new Set([1, 4]), items), false)
+  assert.equal(pageAllSelected(new Set([1, 4, 5]), items), true)
+  assert.equal(pageAllSelected(new Set(), []), false)
+})
+
+test("the page's products include a family's hidden members", () => {
+  const items = buildListItems([row(1), row(4, { familyId: 7 })], { 7: fam(7, [4, 5]) })
+  assert.deepEqual(pageProductIds(items), [1, 4, 5])
+})
+
+test("the header box ticks the whole page, or unticks it when it is all ticked", () => {
+  const items = buildListItems([row(1), row(4, { familyId: 7 })], { 7: fam(7, [4, 5]) })
+  assert.deepEqual([...togglePage(new Set([9]), items)].sort(), [1, 4, 5, 9])
+  assert.deepEqual([...togglePage(new Set([1, 4, 5, 9]), items)], [9])
+})
+
+// ── bulk target ───────────────────────────────────────────────────────────
+
+test("a family's own button targets the family", () => {
+  assert.deepEqual(
+    bulkTarget({ familyId: 7, selectAllMatching: true, filters: { country: "japan" }, selected: new Set([1]) }),
+    { familyId: 7 },
+  )
+})
+
+test("select all matching targets the filters, not the ticked ids", () => {
+  assert.deepEqual(
+    bulkTarget({ selectAllMatching: true, filters: { country: "japan" }, selected: new Set([1, 2]) }),
+    { filters: { country: "japan" } },
+  )
+})
+
+test("otherwise the target is the ticked ids, in order", () => {
+  assert.deepEqual(
+    bulkTarget({ selectAllMatching: false, filters: { country: "japan" }, selected: new Set([5, 2, 9]) }),
+    { ids: [2, 5, 9] },
+  )
+})
+
+// ── filters ───────────────────────────────────────────────────────────────
+
+test("the list's search and filters become ProductFilters, empty ones dropped", () => {
+  assert.deepEqual(
+    productFiltersFrom("yellow ", { country: "Japan", store: "", valas: "filled", junk: "x" }),
+    { search: "yellow ", country: "Japan", valas: "filled" },
+  )
+  assert.deepEqual(productFiltersFrom("", {}), {})
+  // valas / gram only take their two legal values.
+  assert.deepEqual(productFiltersFrom("", { gram: "maybe" }), {})
+})
