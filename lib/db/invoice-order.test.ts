@@ -1,13 +1,12 @@
 import { test, before, after } from "node:test"
 import assert from "node:assert/strict"
 import sql from "../db-pool"
-import { getInvoiceForCustomer } from "./invoice"
+import { getInvoiceForCustomer, getPublicInvoiceForCustomer } from "./invoice"
 
-// Seven of the seventeen trips in production were imported and carry the same
-// creation timestamp to the microsecond, four of them on one day — so ordering
-// by creation left their order to the alphabet, and no edit could change it.
-// Order history follows the last time an event was touched instead, which is
-// something the shop can set by hand.
+// A customer's trips are listed newest first by when each trip was created.
+// Not by when it was last touched: closing out old trips edits them all at
+// once, and on 20 Dec 2026 that put six finished trips above the one still
+// running.
 const TAG = `invord${process.hrtime.bigint()}`
 const OLD = `${TAG}_A_OLDEST`
 const MID = `${TAG}_B_MIDDLE`
@@ -38,24 +37,35 @@ after(async () => {
   await sql.end()
 })
 
-async function order() {
+const ours = (ids: string[]) => ids.filter((id) => id.startsWith(TAG))
+
+async function dashboardOrder() {
   const result = await getInvoiceForCustomer(WHO)
-  return result.events.map((e) => e.eventId).filter((id) => id.startsWith(TAG))
+  return ours(result.events.map((e) => e.eventId))
 }
 
-test("an untouched trip is placed by when it was created", async () => {
-  // updated_at is null until the first edit. Without the fallback the newest
-  // trip of all sorts to the bottom — which is where POCN202608 sat.
-  assert.deepEqual(await order(), [FRESH, MID, OLD])
+async function publicOrder() {
+  const result = await getPublicInvoiceForCustomer(WHO, sql)
+  return ours(result.events.map((e) => e.eventId))
+}
+
+test("trips are listed newest first by when they were created", async () => {
+  assert.deepEqual(await dashboardOrder(), [FRESH, MID, OLD])
+  assert.deepEqual(await publicOrder(), [FRESH, MID, OLD])
 })
 
-test("touching a trip moves it to the top", async () => {
-  await sql`UPDATE events SET updated_at = NOW() WHERE name = ${OLD}`
-  assert.deepEqual(await order(), [OLD, FRESH, MID])
+test("editing an old trip does not move it above a newer one", async () => {
+  await sql`UPDATE events SET updated_at = NOW() + interval '1 minute', is_active = false WHERE name = ${OLD}`
+  await sql`UPDATE events SET updated_at = NOW() + interval '2 minutes' WHERE name = ${MID}`
+  assert.deepEqual(await dashboardOrder(), [FRESH, MID, OLD])
+  assert.deepEqual(await publicOrder(), [FRESH, MID, OLD])
+})
 
-  // Touched in turn, they end up in the order they were touched, latest first
-  // — which is how the shop sets this list by hand.
-  await sql`UPDATE events SET updated_at = NOW() + interval '1 second' WHERE name = ${MID}`
-  await sql`UPDATE events SET updated_at = NOW() + interval '2 seconds' WHERE name = ${FRESH}`
-  assert.deepEqual(await order(), [FRESH, MID, OLD])
+test("two trips created at the same moment: the later one comes first", async () => {
+  // Imported trips once shared a creation time to the microsecond. The id
+  // decides between them, so the order is fixed rather than left to the
+  // alphabet. OLD was inserted first, so its id is the lower one.
+  await sql`UPDATE events SET created_at = (SELECT created_at FROM events WHERE name = ${FRESH}) WHERE name = ${OLD}`
+  assert.deepEqual(await dashboardOrder(), [FRESH, OLD, MID])
+  assert.deepEqual(await publicOrder(), [FRESH, OLD, MID])
 })

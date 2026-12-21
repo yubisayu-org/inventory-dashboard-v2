@@ -195,12 +195,11 @@ export async function getInvoiceForCustomer(
       -- (getPublicInvoiceForCustomer). groupRowsByEvent keeps this row order,
       -- so events surface in this order; o.id keeps each event's lines stable.
       --
-      -- Ordered by when the event was last touched, not when it was created:
-      -- seven of the trips were imported and share a creation timestamp to the
-      -- microsecond, which left their order to the alphabet. Touching an event
-      -- is now what moves it. COALESCE because updated_at is null until the
-      -- first edit — without it the newest trip of all sorts to the bottom.
-      ORDER BY COALESCE(e.updated_at, e.created_at) DESC NULLS LAST, o.event, o.id
+      -- Ordered by when the event was created, as the dashboard's trip list
+      -- is. Not by when it was last touched: closing out old trips edits them
+      -- all at once, and on 20 Dec 2026 that put six finished trips above the
+      -- one still running. e.id breaks a tie in creation time.
+      ORDER BY e.created_at DESC NULLS LAST, e.id DESC NULLS LAST, o.event, o.id
     `,
     lookupCustomerDetail(instagramId),
     // Only checked payments count toward the invoice's paid total; the JS
@@ -377,11 +376,11 @@ export async function getPublicInvoiceForCustomer(
       LEFT JOIN customer_warehouse_ongkir cwo
         ON cwo.customer_id = c.id AND cwo.warehouse_id = e.warehouse_id
       WHERE lower(replace(o.customer, '@', '')) = ${searchId}
-      -- Newest event first on the customer recap, by when it was last touched
-      -- rather than when it was created — see getInvoiceForCustomer, which
-      -- must order identically. groupRowsByEvent keeps this row order; o.id
-      -- keeps each event's lines stable.
-      ORDER BY COALESCE(e.updated_at, e.created_at) DESC NULLS LAST, o.event, o.id
+      -- Newest event first on the customer recap, by when it was created —
+      -- see getInvoiceForCustomer, which must order identically and says why
+      -- not by when it was last touched. groupRowsByEvent keeps this row
+      -- order; o.id keeps each event's lines stable.
+      ORDER BY e.created_at DESC NULLS LAST, e.id DESC NULLS LAST, o.event, o.id
     `,
     db`
       SELECT event, COALESCE(SUM(amount), 0) AS total_paid
