@@ -64,7 +64,7 @@ export async function getProducts(): Promise<ProductRow[]> {
            p.valas, p.kurs, p.tiered_kurs, p.cargo_per_kg, p.profit_pct,
            p.pricing_method, p.flat_fee_mode,
            p.operational_fee, p.packing_fee, p.cost, p.profit_fixed,
-           p.is_active, p.created_at, p.updated_at
+           p.is_active, p.family_id, p.variant_label, p.created_at, p.updated_at
     FROM products p
     LEFT JOIN countries c ON c.id = p.country_id
     WHERE p.name != ''
@@ -94,6 +94,8 @@ export async function getProducts(): Promise<ProductRow[]> {
     cost: r.cost ?? 0,
     profitFixed: r.profit_fixed ?? 0,
     isActive: (r.is_active as boolean | undefined) ?? true,
+    familyId: (r.family_id as number | null) ?? null,
+    variantLabel: (r.variant_label as string | null) ?? null,
     createdAt: tsToString(r.created_at),
     updatedAt: tsToString(r.updated_at),
   }))
@@ -111,7 +113,7 @@ export async function getProduct(id: number): Promise<ProductRow | null> {
            p.valas, p.kurs, p.tiered_kurs, p.cargo_per_kg, p.profit_pct,
            p.pricing_method, p.flat_fee_mode,
            p.operational_fee, p.packing_fee, p.cost, p.profit_fixed,
-           p.is_active, p.created_at, p.updated_at
+           p.is_active, p.family_id, p.variant_label, p.created_at, p.updated_at
     FROM products p
     LEFT JOIN countries c ON c.id = p.country_id
     WHERE p.id = ${id}
@@ -147,6 +149,8 @@ function mapProductRow(r: Record<string, unknown>): ProductRow {
     // Defaults true when the column is absent (e.g. products_indo mapping paths
     // that never select it) so those rows stay usable.
     isActive: (r.is_active as boolean | undefined) ?? true,
+    familyId: (r.family_id as number | null) ?? null,
+    variantLabel: (r.variant_label as string | null) ?? null,
     createdAt: tsToString(r.created_at as Date | null),
     updatedAt: tsToString(r.updated_at as Date | null),
   }
@@ -287,7 +291,7 @@ export async function getProductsPaginated(opts: {
             p.valas, p.kurs, p.tiered_kurs, p.cargo_per_kg, p.profit_pct,
             p.pricing_method, p.flat_fee_mode,
             p.operational_fee, p.packing_fee, p.cost, p.profit_fixed,
-            p.is_active, p.created_at, p.updated_at
+            p.is_active, p.family_id, p.variant_label, p.created_at, p.updated_at
      FROM products p
      LEFT JOIN countries c ON c.id = p.country_id
      ${where}
