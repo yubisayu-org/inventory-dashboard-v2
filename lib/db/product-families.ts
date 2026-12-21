@@ -99,6 +99,16 @@ export async function updateFamily(
       SELECT 1 FROM product_families WHERE name = ${name} AND store = ${store} AND id <> ${id}`
     if (dup.length > 0) throw new FamilyError(`A family called "${name}" already exists in ${store}.`)
   }
+  if (store !== f.store) {
+    // products are UNIQUE (name, store): say which product would collide, not "a family".
+    const [clash] = await db<{ name: string }[]>`
+      SELECT p.name FROM products p
+      WHERE p.store = ${store}
+        AND (p.family_id IS DISTINCT FROM ${id})
+        AND p.name IN (SELECT name FROM products WHERE family_id = ${id})
+      ORDER BY p.name LIMIT 1`
+    if (clash) throw new FamilyError(`A product called "${clash.name}" already exists in ${store}.`)
+  }
   await db`
     UPDATE product_families SET name = ${name}, store = ${store}, updated_at = NOW()
     WHERE id = ${id}`

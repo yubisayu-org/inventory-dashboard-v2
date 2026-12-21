@@ -18,7 +18,7 @@ import {
   effectiveSelection, hiddenVariantsNote, selectionCount,
   type ListItem, type CheckState,
 } from "@/lib/product-list-items"
-import { LinkVariantsDialog, FamilyMenu, FamilyEditDialog } from "./FamilyDialogs"
+import { LinkVariantsDialog, FamilyMenu, FamilyEditDialog, unlinkFamily } from "./FamilyDialogs"
 import { MethodPill, SelectBox, chipCls } from "./ProductBits"
 import BulkPriceDialog from "./BulkPriceDialog"
 import { knownTargetRows, sharedValas, sharedCurrency, savedMessage } from "@/lib/bulk-preview"
@@ -829,17 +829,7 @@ export default function ProductsPageClient() {
       return next
     })
 
-  async function unlinkFamilyMobile(fam: FamilyMeta) {
-    if (!confirm(`Unlink all ${fam.variantCount} variants of "${fam.name}"? The products stay; only the family goes.`)) return
-    try {
-      const res = await fetch(`/api/sheets/product-families/${fam.id}`, { method: "DELETE" })
-      const json = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(json.error ?? "Failed to unlink")
-      refreshRef.current()
-    } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to unlink")
-    }
-  }
+  const unlinkFamilyMobile = (fam: FamilyMeta) => unlinkFamily(fam, () => refreshRef.current())
 
   // One mobile product card: a loose product, or a variant inside an expanded family.
   const renderMobileProduct = (p: ProductRow, isVariant: boolean, idx = 0) => {

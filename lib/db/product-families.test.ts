@@ -110,6 +110,14 @@ test("a save that keeps a drifted store is allowed", async () => {
   assert.equal(row.family_id, famId)
 })
 
+test("a save of a member whose stored store has stray spaces is not refused", async () => {
+  const [p] = await sql<{ id: number }[]>`
+    INSERT INTO products (name, store, price, family_id, variant_label)
+    VALUES (${`${TAG} padded`}, 'MUJI ', 70000, ${famId}, 'Padded') RETURNING id`
+  const body = await bodyWithStore(p.id, "MUJI")
+  await sql.begin((tx) => saveProduct(p.id, body, tx))
+})
+
 // ─── Family operations ──────────────────────────────────────────────────────
 
 import {
@@ -250,4 +258,21 @@ test("a variant label can be set and cleared", async () => {
   assert.equal((await famOf(a)).variant_label, "Teal")
   await sql.begin((tx) => setVariantLabel(a, null, tx))
   assert.equal((await famOf(a)).variant_label, null)
+})
+
+test("moving a family to a store with a same-named product names that product", async () => {
+  const a = await mk("clash a"), b = await mk("clash b")
+  await mk("clash a", "Clash Store")
+  const fam = await sql.begin((tx) => linkAsVariants(
+    { name: `${TAG} clash`, members: [{ id: a, label: "A" }, { id: b, label: "B" }] }, tx))
+  await assert.rejects(
+    sql.begin((tx) => updateFamily(fam.id, { store: "Clash Store" }, tx)),
+    (err: unknown) => {
+      assert.ok(err instanceof FamilyError)
+      assert.match(err.message, new RegExp(`A product called "${TAG} clash a" already exists in Clash Store`))
+      return true
+    },
+  )
+  const [f] = await sql`SELECT store FROM product_families WHERE id = ${fam.id}`
+  assert.equal(f.store, "Longchamp")
 })

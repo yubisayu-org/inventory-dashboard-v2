@@ -124,7 +124,9 @@ export async function saveProduct(
   // Against the product's OWN stored store, not the family's: only an actual change is
   // refused. A member whose store already drifted from its family's must still save, or every
   // unrelated edit to it would be blocked by a mismatch the edit did not make.
-  if (family && update.store !== family.store) {
+  // Trimmed on both sides: update.store is, and an untrimmed stored value would otherwise
+  // refuse every save of a row whose store did not change.
+  if (family && update.store !== family.store.trim()) {
     const who = family.variant_label?.trim() || family.name
     throw new FamilyStoreError(
       `${who} belongs to the family "${family.family_name}" (${family.family_store}). ` +

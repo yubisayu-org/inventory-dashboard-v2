@@ -373,12 +373,13 @@ Variants of one product (same price, different colour/size) stay **separate
 
 Rules:
 
-- **One save path.** Every price write goes through the same body the edit
-  modal sends: `buildProductSaveBody` (`lib/product-save-body.ts`) on the
-  client, `resolveProductUpdate` / `saveProduct` (`lib/product-save-server.ts`)
-  on the server. Bulk Reprice and Set store price (`lib/db/bulk-price.ts`,
-  `POST /api/sheets/products/bulk-price`) reuse it, so a bulk "save without
-  changes" equals opening and saving each row by hand.
+- **One save path.** The edit modal's Save and bulk Reprice / Set store price
+  share one path: `buildProductSaveBody` (`lib/product-save-body.ts`) builds the
+  body, `resolveProductUpdate` / `saveProduct` (`lib/product-save-server.ts`)
+  resolves it on the server. Bulk (`lib/db/bulk-price.ts`,
+  `POST /api/sheets/products/bulk-price`) reuses it, so a bulk "save without
+  changes" equals opening and saving each row by hand. The Add POST, the inline
+  store editor and WhatsApp naming write prices by their own routes.
 - **Store guard.** A family member can't change its store (409); unlink it first.
 - Deleting or unlinking the last member drops the empty family.
 - The products list pages over *list items* (a family counts as one row,

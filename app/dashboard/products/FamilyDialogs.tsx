@@ -167,6 +167,20 @@ export function LinkVariantsDialog({ products, families, keptCount, onClose, onL
  * The family row's ⋯: rename, change store, unlink all. The panel is position:fixed off the
  * button's rect (as InfoPopover does) because the grid's cells clip anything absolute.
  */
+/** Confirm, then dissolve the family (its products stay); onDone after a success, an alert on
+ *  failure. Shared by the desktop menu and the mobile sheet. */
+export async function unlinkFamily(family: FamilyMeta, onDone: () => void): Promise<void> {
+  if (!confirm(`Unlink all ${family.variantCount} variants of "${family.name}"? The products stay; only the family goes.`)) return
+  try {
+    const res = await fetch(`/api/sheets/product-families/${family.id}`, { method: "DELETE" })
+    const json = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(json.error ?? "Failed to unlink")
+    onDone()
+  } catch (err) {
+    alert(err instanceof Error ? err.message : "Failed to unlink")
+  }
+}
+
 export function FamilyMenu({ family, onEdit, onChanged }: {
   family: FamilyMeta
   onEdit: (focus: "name" | "store") => void
@@ -210,15 +224,9 @@ export function FamilyMenu({ family, onEdit, onChanged }: {
 
   async function unlinkAll() {
     setOpen(false)
-    if (!confirm(`Unlink all ${family.variantCount} variants of "${family.name}"? The products stay; only the family goes.`)) return
     setBusy(true)
     try {
-      const res = await fetch(`/api/sheets/product-families/${family.id}`, { method: "DELETE" })
-      const json = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(json.error ?? "Failed to unlink")
-      onChanged()
-    } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to unlink")
+      await unlinkFamily(family, onChanged)
     } finally {
       setBusy(false)
     }
