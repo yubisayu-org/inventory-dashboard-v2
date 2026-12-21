@@ -4,6 +4,7 @@
  * page component only wires it up.
  */
 import type { ProductRow, FamilyMeta, ProductFilters } from "./db"
+import { parseProductFilters } from "./product-filters"
 import type { BulkTarget } from "./db/bulk-price"
 
 /** A family as the list carries it: its meta over ALL members, and the members that matched. */
@@ -164,16 +165,5 @@ export function bulkTarget(opts: {
  * list was fetched with, so "select all matching" means exactly the products it counted.
  */
 export function productFiltersFrom(search: string, filters: Record<string, string>): ProductFilters {
-  const out: ProductFilters = {}
-  // Not trimmed: the list sends the search box as typed, and this has to match what it counted.
-  if (search) out.search = search
-  for (const key of ["name", "store", "type", "country"] as const) {
-    const v = (filters[key] ?? "").trim()
-    if (v) out[key] = v
-  }
-  for (const key of ["valas", "gram"] as const) {
-    const v = filters[key]
-    if (v === "filled" || v === "blank") out[key] = v
-  }
-  return out
+  return parseProductFilters({ ...filters, search })
 }

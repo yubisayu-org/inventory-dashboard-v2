@@ -169,7 +169,7 @@ test("otherwise the target is the ticked ids, in order", () => {
 test("the list's search and filters become ProductFilters, empty ones dropped", () => {
   assert.deepEqual(
     productFiltersFrom("yellow ", { country: "Japan", store: "", valas: "filled", junk: "x" }),
-    { search: "yellow ", country: "Japan", valas: "filled" },
+    { search: "yellow", country: "Japan", valas: "filled" },
   )
   assert.deepEqual(productFiltersFrom("", {}), {})
   // valas / gram only take their two legal values.

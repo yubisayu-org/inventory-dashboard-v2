@@ -230,7 +230,12 @@ export async function getProductStores(): Promise<string[]> {
  * variants' name, so searching "Tote" finds variants called just "Yellow M".
  */
 export function buildProductWhere(f: ProductFilters): { where: string; params: (string | number)[] } {
-  const { search, name, store, type, country, valas, gram } = f
+  // Trimmed, blank ignored: the list and a bulk "select all matching" must agree on a
+  // stray space, or the bulk action reaches rows the list hid.
+  const clean = (v: string | undefined) => v?.trim() || undefined
+  const search = clean(f.search), name = clean(f.name), store = clean(f.store)
+  const type = clean(f.type), country = clean(f.country)
+  const { valas, gram } = f
   const conditions: string[] = ["p.name != ''"]
   const params: (string | number)[] = []
 

@@ -28,6 +28,7 @@ import { getProductDefaults } from "./settings"
 import type { ProductRow } from "./types"
 import type { PricingMethod } from "../pricing"
 import { PricingInputError, PricingInputsCache } from "../pricing-server"
+import { parseProductFilters } from "../product-filters"
 import { buildProductSaveBody, draftFromRow } from "../product-save-body"
 import { resolveProductUpdate, type ProductUpdate } from "../product-save-server"
 
@@ -62,24 +63,6 @@ export const BULK_PRICE_MAX = 5000
 
 const NO_COUNTRY_REASON = "No country, so no store price in a foreign currency"
 
-const FILTER_TEXT_KEYS = ["search", "name", "store", "type", "country"] as const
-
-/** Only the known filter keys, and only as the types the WHERE builder expects: the filter
- *  arrives straight from a request body. */
-function cleanFilters(raw: unknown): ProductFilters {
-  const src = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
-  const f: ProductFilters = {}
-  for (const key of FILTER_TEXT_KEYS) {
-    const v = src[key]
-    if (typeof v === "string" && v.trim()) f[key] = v
-  }
-  for (const key of ["valas", "gram"] as const) {
-    const v = src[key]
-    if (v === "filled" || v === "blank") f[key] = v
-  }
-  return f
-}
-
 function tooMany(count: number): BulkPriceError {
   return new BulkPriceError(`${count} is more than ${BULK_PRICE_MAX} products; narrow the filter`)
 }
@@ -100,7 +83,7 @@ async function resolveTarget(target: BulkTarget, tx: DBExecutor): Promise<number
     }
     ids = [...new Set(t.ids as number[])]
   } else if ("filters" in t) {
-    const { ids: matched, total } = await getProductIdsMatching(cleanFilters(t.filters), BULK_PRICE_MAX, tx)
+    const { ids: matched, total } = await getProductIdsMatching(parseProductFilters(t.filters), BULK_PRICE_MAX, tx)
     if (total > BULK_PRICE_MAX) throw tooMany(total)
     ids = matched
   } else {
