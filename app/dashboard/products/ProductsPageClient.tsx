@@ -31,6 +31,7 @@ import { useCopyFeedback } from "@/hooks/useCopyFeedback"
 import { useProductDefaults } from "@/hooks/useProductDefaults"
 import { useLiveIdrRate, markupRate } from "@/hooks/useLiveIdrRate"
 import { DEFAULT_PRODUCT_DEFAULTS } from "@/lib/product-defaults"
+import { buildProductSaveBody } from "@/lib/product-save-body"
 
 const PAGE_SIZE = 25
 
@@ -2413,7 +2414,6 @@ function EditProductModal({
   const draftFlatFee = draft.method === "flat_fee"
   // Same country-driven split Tier Fee has: with one, cost is landed cost and derived.
   const draftFlatFeeValas = draftFlatFee && draft.countryId != null
-  const draftFlatFeeRupiah = draftFlatFee && draft.countryId == null
   // Tier Fee's mode is whether it has a country — that IS the stored discriminator,
   // so the modal needs no extra toggle: clearing the Country field switches to rupiah.
   const draftTierFeeValas = draft.method === "tier_fee" && draft.countryId != null
@@ -2577,41 +2577,30 @@ function EditProductModal({
     setSaving(true)
     setSaveError(null)
     try {
-      const body: Record<string, unknown> = {
-        name: draft.name.trim(),
-        store: draft.store.trim(),
-        price: editCalc.price,
-        gram: Number(draft.gram) || 0,
-        pricingMethod: draft.method,
-        countryId: draft.countryId,
-        // Keyed on the country's presence, not on the method: that is what decides
-        // whether the row is priced in foreign currency at all, for every method.
-        valas: draft.countryId != null ? Number(draft.valas) || 0 : 0,
-        kurs: draftKurs
-          ? tierKursCostRate
-          : draft.countryId != null ? (draftCountry?.kurs ?? row.kurs) : 0,
-        // Freight is booked by the three methods whose cost is landed cost — overseas,
-        // Tier Kurs, and Flat Fee with a country. Valas-mode Tier Fee has no weight term:
-        // its cost is the converted goods alone.
-        // Every foreign-currency method books freight into cost now, so all of them
-        // snapshot the rate. Only the two rupiah modes have no weight term.
-        cargoPerKg: draft.countryId != null ? (draftCountry?.cargoPerKg ?? row.cargoPerKg) : 0,
-        profitPct: draftAbroad ? Number(draft.profitPct) || 0 : 0,
-        operationalFee: draftAbroad ? Number(draft.opFee) || 0 : 5000,
-        flatFeeMode: draft.flatFeeMode,
-        // Tier Kurs recovers a packing charge in its price too, so it stores its own.
-        packingFee: draftAbroad || draftKurs ? Number(draft.packFee) || 0 : 5000,
-        // Not sent for valas-mode Flat Fee: the server derives that cost from valas, the
-        // rate and the freight, and ignores anything here. Rupiah-mode Target Price types
-        // its own cost, so it joins the two rupiah fee modes.
-        cost: draftTierFeeRupiah || draftFlatFeeRupiah || (draftTargetPrice && draft.countryId == null)
-          ? Number(draft.cost) || 0
-          : 0,
-        // Sent for both Tier Fee modes — rupiah has always typed it, valas mode is now
-        // editable too (see the Fee (IDR) field above). Not sent for flat_fee: the
-        // server resolves that fee from Settings and ignores this.
-        profitFixed: draftTierFeeRupiah || draftTierFeeValas ? Number(draft.profitFixed) || 0 : 0,
-      }
+      // Built in one place so the bulk Reprice saves exactly what this Save does — see
+      // lib/product-save-body.ts for the per-field rules.
+      const body = buildProductSaveBody(
+        {
+          name: draft.name,
+          store: draft.store,
+          method: draft.method,
+          countryId: draft.countryId,
+          valas: Number(draft.valas) || 0,
+          gram: Number(draft.gram) || 0,
+          profitPct: Number(draft.profitPct) || 0,
+          opFee: Number(draft.opFee) || 0,
+          packFee: Number(draft.packFee) || 0,
+          flatFeeMode: draft.flatFeeMode,
+          cost: Number(draft.cost) || 0,
+          profitFixed: Number(draft.profitFixed) || 0,
+          price: Number(draft.price) || 0,
+        },
+        {
+          row,
+          country: draftCountry ?? null,
+          profitMarginRoundTo: productDefaults?.profitMarginRoundTo ?? DEFAULT_PRODUCT_DEFAULTS.profitMarginRoundTo,
+        },
+      )
 
       const res = await fetch(`/api/sheets/products/${row.id}`, {
         method: "PUT",

@@ -2,6 +2,9 @@ import { test, before, after } from "node:test"
 import assert from "node:assert/strict"
 import sql from "../db-pool"
 import { getProduct } from "./catalog"
+import { getProductDefaults } from "./settings"
+import { buildProductSaveBody, draftFromRow } from "../product-save-body"
+import { saveProduct, FamilyStoreError } from "../product-save-server"
 
 const TAG = "familytest"
 let famId = 0
@@ -55,4 +58,40 @@ test("public roles cannot read families or the new columns", async () => {
       assert.equal(c.ok, false, `${role} ${col}`)
     }
   }
+})
+
+/** The modal's Save for a rupiah row, with `store` swapped. */
+async function bodyWithStore(id: number, store: string) {
+  const row = await getProduct(id)
+  assert.ok(row)
+  const { profitMarginRoundTo } = await getProductDefaults()
+  return buildProductSaveBody(
+    { ...draftFromRow(row), store },
+    { row, country: null, profitMarginRoundTo },
+  )
+}
+
+test("a variant's store cannot change on its own", async () => {
+  const [before] = await sql`SELECT * FROM products WHERE id = ${productId}`
+  const body = await bodyWithStore(productId, "UNIQLO")
+  await assert.rejects(
+    sql.begin((tx) => saveProduct(productId, body, tx)),
+    (err: unknown) => {
+      assert.ok(err instanceof FamilyStoreError)
+      assert.match(err.message, /Black belongs to the family "familytest family" \(MUJI\)/)
+      return true
+    },
+  )
+  const [after] = await sql`SELECT * FROM products WHERE id = ${productId}`
+  assert.deepEqual(after, before)
+})
+
+test("a product outside a family can change store", async () => {
+  const [p] = await sql<{ id: number }[]>`
+    INSERT INTO products (name, store, price) VALUES (${`${TAG} loner`}, 'MUJI', 50000)
+    RETURNING id`
+  const body = await bodyWithStore(p.id, "UNIQLO")
+  await sql.begin((tx) => saveProduct(p.id, body, tx))
+  const [row] = await sql`SELECT store FROM products WHERE id = ${p.id}`
+  assert.equal(row.store, "UNIQLO")
 })
