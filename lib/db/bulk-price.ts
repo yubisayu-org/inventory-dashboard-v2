@@ -12,14 +12,22 @@
 //
 // The preview (dryRun) and the apply recompute from the rows as they stand: the apply never
 // trusts what the preview showed, which may be minutes old.
+//
+// Round trips do not grow with the batch: the rows, the countries and the defaults are read
+// once, the pricing settings once per kind (and per country) through a PricingInputsCache,
+// and the writes go PRODUCT_UPDATE_BATCH rows per statement. Only the failure path goes row
+// by row, to say which product failed.
 
+import type postgres from "postgres"
 import type { DBExecutor } from "./actor"
-import { getCountries, getProductIdsMatching, getProductsByIds, updateProduct } from "./catalog"
+import {
+  getCountries, getProductIdsMatching, getProductsByIds, pricingContextOf, updateProduct, updateProducts,
+} from "./catalog"
 import type { ProductFilters } from "./catalog"
 import { getProductDefaults } from "./settings"
 import type { ProductRow } from "./types"
 import type { PricingMethod } from "../pricing"
-import { PricingInputError } from "../pricing-server"
+import { PricingInputError, PricingInputsCache } from "../pricing-server"
 import { buildProductSaveBody, draftFromRow } from "../product-save-body"
 import { resolveProductUpdate, type ProductUpdate } from "../product-save-server"
 
@@ -50,7 +58,7 @@ export interface BulkPriceResult {
 export class BulkPriceError extends Error {}
 
 /** The most products one bulk action may touch. */
-export const BULK_PRICE_MAX = 1000
+export const BULK_PRICE_MAX = 5000
 
 const NO_COUNTRY_REASON = "No country, so no store price in a foreign currency"
 
@@ -120,6 +128,33 @@ function failure(name: string, err: unknown): BulkPriceError {
   return new BulkPriceError(`${name}: ${message}`)
 }
 
+/**
+ * Store every write, a batch per statement. A failed batch says nothing about WHICH row broke
+ * it, so the writes sit under one savepoint: on failure everything is rolled back to it and
+ * replayed one row at a time, in the same order, until the culprit fails again and can be
+ * named. Either way the error leaves the transaction, so nothing of the batch is kept.
+ */
+async function writeAll(
+  writes: { id: number; name: string; data: ProductUpdate }[],
+  tx: DBExecutor,
+): Promise<void> {
+  const t = tx as postgres.TransactionSql
+  if (typeof t.savepoint !== "function") throw new Error("runBulkPrice must run inside a transaction")
+  try {
+    await t.savepoint((sp) => updateProducts(writes, sp))
+  } catch (batchErr) {
+    for (const w of writes) {
+      try {
+        await updateProduct(w.id, w.data, tx)
+      } catch (err) {
+        throw failure(w.name, err)
+      }
+    }
+    // Nothing failed on its own: a transient failure, a deadlock say. Still refuse the batch.
+    throw failure("Saving the products failed", batchErr)
+  }
+}
+
 /** "EUR", "EUR and JPY", "EUR, JPY and KRW". */
 function listOf(items: string[]): string {
   return items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`
@@ -149,6 +184,7 @@ export async function runBulkPrice(
   // Once per call, not per row.
   const [countryList, { profitMarginRoundTo }] = await Promise.all([getCountries(tx), getProductDefaults(tx)])
   const countries = new Map(countryList.map((c) => [c.id, c]))
+  const inputs = new PricingInputsCache()
 
   type Priced = { result: BulkPriceRow; update?: ProductUpdate; currency?: string | null }
 
@@ -176,7 +212,7 @@ export async function runBulkPrice(
 
     let update: ProductUpdate
     try {
-      update = await resolveProductUpdate(row.id, body, tx)
+      update = await resolveProductUpdate(row.id, body, tx, { current: pricingContextOf(row), inputs })
     } catch (err) {
       if (err instanceof PricingInputError) {
         return { result: { ...untouched, status: "skipped", reason: err.message } }
@@ -191,9 +227,7 @@ export async function runBulkPrice(
     }
   }
 
-  // One row at a time. Issuing them concurrently buys nothing: with `prepare: false` (the
-  // Supabase pooler needs it) postgres-js describes every parameterized query before running
-  // it, which turns its pipelining off, so the queries go one by one regardless.
+  // One row at a time, though with the preload most rows now issue no query at all.
   const priced: Priced[] = []
   for (const row of products) priced.push(await priceOne(row))
   const rows = priced.map((p) => p.result)
@@ -207,17 +241,12 @@ export async function runBulkPrice(
   }
 
   if (!dryRun) {
-    const writes = priced.filter(
-      (p) => p.update && (p.result.status === "price_changed" || p.result.status === "updated"),
+    const writes = priced.flatMap((p) =>
+      p.update && (p.result.status === "price_changed" || p.result.status === "updated")
+        ? [{ id: p.result.id, name: p.result.name, data: p.update }]
+        : [],
     )
-    for (const { result, update } of writes) {
-      try {
-        await updateProduct(result.id, update!, tx)
-      } catch (err) {
-        // The transaction is aborted now; rethrowing rolls back every write before this one.
-        throw failure(result.name, err)
-      }
-    }
+    if (writes.length > 0) await writeAll(writes, tx)
   }
 
   const totals: Record<BulkStatus, number> = { price_changed: 0, updated: 0, unchanged: 0, skipped: 0, excluded: 0 }

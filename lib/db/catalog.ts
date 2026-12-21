@@ -533,6 +533,58 @@ export async function updateProduct(
   `
 }
 
+/** Rows per statement in updateProducts. */
+export const PRODUCT_UPDATE_BATCH = 200
+
+/**
+ * updateProduct for many rows: the same columns, the same values, updated_at = NOW(), but
+ * PRODUCT_UPDATE_BATCH rows per statement. Row triggers (the audit log) still fire once per
+ * row. The rows travel as one jsonb parameter and jsonb_populate_recordset gives each value
+ * its column's own type, so nothing is interpolated into the SQL and no cast can drift from
+ * the schema. Keep the SET list identical to updateProduct's.
+ */
+export async function updateProducts(
+  rows: { id: number; data: Parameters<typeof updateProduct>[1] }[],
+  db: DBExecutor = sql,
+): Promise<void> {
+  for (let i = 0; i < rows.length; i += PRODUCT_UPDATE_BATCH) {
+    const chunk = rows.slice(i, i + PRODUCT_UPDATE_BATCH).map(({ id, data }) => ({
+      id,
+      name: data.name,
+      store: data.store,
+      price: data.price,
+      gram: data.gram,
+      country_id: data.countryId,
+      valas: data.valas,
+      kurs: data.kurs,
+      tiered_kurs: data.tieredKurs,
+      cargo_per_kg: data.cargoPerKg,
+      profit_pct: data.profitPct,
+      operational_fee: data.operationalFee,
+      packing_fee: data.packingFee,
+      cost: data.cost,
+      profit_fixed: data.profitFixed,
+      pricing_method: data.pricingMethod,
+      flat_fee_mode: data.flatFeeMode,
+    }))
+    await db`
+      UPDATE products p
+      SET name = v.name, store = v.store, price = v.price,
+          gram = v.gram, country_id = v.country_id,
+          valas = v.valas, kurs = v.kurs,
+          tiered_kurs = v.tiered_kurs,
+          cargo_per_kg = v.cargo_per_kg,
+          profit_pct = v.profit_pct, operational_fee = v.operational_fee,
+          packing_fee = v.packing_fee, cost = v.cost,
+          profit_fixed = v.profit_fixed,
+          pricing_method = v.pricing_method,
+          flat_fee_mode = v.flat_fee_mode, updated_at = NOW()
+      FROM jsonb_populate_recordset(NULL::products, ${db.json(chunk)}) v
+      WHERE p.id = v.id
+    `
+  }
+}
+
 export async function deleteProduct(id: number, db: DBExecutor = sql): Promise<void> {
   const [row] = await db<{ family_id: number | null }[]>`
     DELETE FROM products WHERE id = ${id} RETURNING family_id`
@@ -660,10 +712,7 @@ export async function getFlatFeeSettings(
  * price so a formula that computes 0 can't wipe an imported one, and the tiered
  * rate and valas fee so they survive the same early-return paths.
  */
-export async function getProductPricingContext(
-  id: number,
-  db: DBExecutor = sql,
-): Promise<{
+export interface ProductPricingContext {
   pricingMethod: PricingMethod
   flatFeeMode: FlatFeeMode
   price: number
@@ -673,7 +722,12 @@ export async function getProductPricingContext(
    *  rather than storing one resolved from a base cost of zero. */
   profitFixed: number
   countryId: number | null
-}> {
+}
+
+export async function getProductPricingContext(
+  id: number,
+  db: DBExecutor = sql,
+): Promise<ProductPricingContext> {
   const [row] = await db`
     SELECT pricing_method, flat_fee_mode, price, tiered_kurs, profit_fixed, country_id
     FROM products WHERE id = ${id}
@@ -685,6 +739,19 @@ export async function getProductPricingContext(
     tieredKurs: row?.tiered_kurs != null ? Number(row.tiered_kurs) : null,
     profitFixed: (row?.profit_fixed as number | undefined) ?? 0,
     countryId: (row?.country_id as number | null) ?? null,
+  }
+}
+
+/** The same context, from a row already loaded with getProductsByIds — for the bulk price
+ *  engine, which has every row in hand and need not read each one again. */
+export function pricingContextOf(row: ProductRow): ProductPricingContext {
+  return {
+    pricingMethod: row.pricingMethod,
+    flatFeeMode: row.flatFeeMode,
+    price: row.price,
+    tieredKurs: row.tieredKurs,
+    profitFixed: row.profitFixed,
+    countryId: row.countryId,
   }
 }
 

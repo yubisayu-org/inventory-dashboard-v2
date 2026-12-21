@@ -2,9 +2,9 @@
 // Reprice both go through saveProduct, so a Reprice stores exactly what the Edit Product
 // modal's Save would have. The body itself is built by lib/product-save-body.ts.
 
-import { getProductPricingContext, updateProduct } from "./db/catalog"
+import { getProductPricingContext, updateProduct, type ProductPricingContext } from "./db/catalog"
 import type { DBExecutor } from "./db/actor"
-import { computeProductPrice } from "./pricing-server"
+import { computeProductPrice, type PricingInputsCache } from "./pricing-server"
 import { toFlatFeeMode, toPricingMethod } from "./pricing"
 
 export type ProductUpdate = Parameters<typeof updateProduct>[1]
@@ -14,15 +14,28 @@ export type ProductUpdate = Parameters<typeof updateProduct>[1]
 export class FamilyStoreError extends Error {}
 
 /**
+ * What a batch caller already holds, so resolving N products does not read the database N
+ * times: the stored row's pricing context, and one settings cache shared across the batch.
+ */
+export interface ResolvePreload {
+  current: ProductPricingContext
+  inputs: PricingInputsCache
+}
+
+/**
  * The full row to store for this body, resolved against the stored row. Throws
  * PricingInputError (from computeProductPrice) when the inputs cannot produce a price.
+ *
+ * Without `preload` (a single save) it reads the stored context and the settings itself.
+ * With it, `preload.current` MUST be the row as it stands in this transaction.
  */
 export async function resolveProductUpdate(
   id: number,
   body: Record<string, unknown>,
   tx: DBExecutor,
+  preload?: ResolvePreload,
 ): Promise<ProductUpdate> {
-  const current = await getProductPricingContext(id, tx)
+  const current = preload?.current ?? await getProductPricingContext(id, tx)
 
   // This is a FULL-ROW update, and several callers rebuild the whole payload
   // just to change one field (e.g. the inline store editor). Treat an absent
@@ -57,6 +70,7 @@ export async function resolveProductUpdate(
     body,
     db: tx,
     current: { price: current.price, tieredKurs: current.tieredKurs, profitFixed: current.profitFixed },
+    inputs: preload?.inputs,
   })
 
   return {

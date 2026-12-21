@@ -1,5 +1,6 @@
 import { test, before, after } from "node:test"
 import assert from "node:assert/strict"
+import postgres from "postgres"
 import sql from "../db-pool"
 import { addProduct, getProductsByIds } from "./catalog"
 import { getProductDefaults } from "./settings"
@@ -10,7 +11,8 @@ import { RUPIAH_TIER_FEE_ROUND_TO } from "../tier-fee"
 import { computeProductPrice } from "../pricing-server"
 import { buildProductSaveBody, draftFromRow } from "../product-save-body"
 import { saveProduct } from "../product-save-server"
-import { runBulkPrice, BulkPriceError, type BulkPriceResult } from "./bulk-price"
+import { runBulkPrice, BulkPriceError, BULK_PRICE_MAX, type BulkPriceResult } from "./bulk-price"
+import { PRODUCT_UPDATE_BATCH } from "./catalog"
 
 // A bulk Reprice must store exactly what opening each product and pressing Save would. The
 // twin test is the proof: every product is seeded twice from the same inputs, one twin is
@@ -109,6 +111,32 @@ const mix = { home: 0, away: 0, rupiah: 0, rateNoCountry: 0 }
 const failIds: number[] = []
 let ordProductId = 0
 let roundTo = 0
+let manyIds: number[] = []
+
+// A client of its own whose `debug` hook sees every statement actually sent — BEGIN,
+// SAVEPOINT, the lot — so a test can count the round trips a bulk action costs. (The main
+// pool's instrumentation counts a whole transaction as one call.)
+let sent = 0
+const counted = postgres(process.env.DATABASE_URL!, {
+  max: 1, prepare: false, onnotice: () => {}, debug: () => { sent++ },
+})
+
+/** Statements fn sent inside one transaction, which is then rolled back. */
+async function countStatements<T>(fn: (tx: DBExecutor) => Promise<T>): Promise<{ result: T; statements: number }> {
+  let out: { result: T; statements: number } | undefined
+  try {
+    await counted.begin(async (tx) => {
+      await tx`SELECT set_config('app.actor', ${TAG}, true)`
+      sent = 0
+      const result = await fn(tx)
+      out = { result, statements: sent }
+      throw new Rollback()
+    })
+  } catch (err) {
+    if (!(err instanceof Rollback)) throw err
+  }
+  return out!
+}
 
 before(async () => {
   const [c] = await sql<{ id: number }[]>`
@@ -166,7 +194,8 @@ before(async () => {
   await sql`
     INSERT INTO products (name, store, price, gram, country_id, valas, kurs, cargo_per_kg, packing_fee, pricing_method)
     SELECT ${`${TAG} many `} || g, ${MANY}, 1, 500, ${countryId}, 1000, 105, 150000, 5000, 'tier_kurs'
-    FROM generate_series(1, 1001) g`
+    FROM generate_series(1, ${BULK_PRICE_MAX + 1}::int) g`
+  manyIds = (await sql<{ id: number }[]>`SELECT id FROM products WHERE store = ${MANY} ORDER BY id`).map((r) => r.id)
 })
 
 async function dropFailTrigger() {
@@ -184,6 +213,7 @@ after(async () => {
   await sql`DELETE FROM country_kurs_tiers WHERE country_id IN (${countryId}, ${otherCountryId})`
   await sql`DELETE FROM countries WHERE id IN (${countryId}, ${otherCountryId})`
   await sql.end()
+  await counted.end()
 })
 
 class Rollback extends Error {}
@@ -376,53 +406,112 @@ test("a Rate product without a country is skipped, not fatal", async () => {
   }
 })
 
-test("more than 1000 matching products is refused", async () => {
+test("more than the cap of matching products is refused", async () => {
   const snapshot = () => sql`SELECT id, price, updated_at FROM products WHERE store = ${MANY} ORDER BY id`
   const before = await snapshot()
-  assert.equal(before.length, 1001)
+  assert.equal(before.length, BULK_PRICE_MAX + 1)
   await assert.rejects(
     withActor(TAG, (tx) => runBulkPrice({ action: "reprice", target: { filters: { store: MANY } }, dryRun: false }, tx)),
-    (err: unknown) => err instanceof BulkPriceError && err.message.includes("1001"),
+    (err: unknown) => err instanceof BulkPriceError &&
+      err.message === `${BULK_PRICE_MAX + 1} is more than ${BULK_PRICE_MAX} products; narrow the filter`,
   )
   assert.deepEqual(await snapshot(), before)
 })
 
-// Every statement in the batch is a one-row lookup or update, so no single one comes near the
-// statement timeout; the batch as a whole is ~3 queries a row, one after another. 2.7s alone
-// on the local DB, 22-24s with the whole suite loading it at once: the ceiling allows for that.
-test("a 1000-product reprice applies in one go", async () => {
-  await sql`DELETE FROM products WHERE id = (SELECT MAX(id) FROM products WHERE store = ${MANY})`
-  const started = performance.now()
-  const result = await withActor(TAG, (tx) => runBulkPrice({ action: "reprice", target: { filters: { store: MANY } }, dryRun: false }, tx))
-  const ms = Math.round(performance.now() - started)
-  console.log(`# 1000-product reprice applied in ${ms} ms`)
-  assert.equal(result.rows.length, 1000)
-  assert.equal(result.totals.price_changed, 1000)
-  const [{ n }] = await sql<{ n: number }[]>`SELECT COUNT(*)::int AS n FROM products WHERE store = ${MANY} AND price = 1`
-  assert.equal(n, 0)
-  assert.ok(ms < 50000, `took ${ms} ms`)
+test("a dry run costs the same few queries however many products it prices", async () => {
+  // ~210 products across every method and mode, one country plus rupiah rows.
+  const ids = [...manyIds.slice(0, 200), ...[...twins.values()].map((t) => t.a), mix.home]
+  const { result, statements } = await countStatements((tx) =>
+    runBulkPrice({ action: "reprice", target: { ids }, dryRun: true }, tx))
+  assert.equal(result.rows.length, ids.length)
+  assert.equal(result.totals.price_changed, 200)
+  console.log(`# dry run over ${ids.length} products: ${statements} statements`)
+  assert.ok(statements <= 10, `${statements} statements`)
 })
 
-test("one failing row rolls the whole batch back", async () => {
-  // The middle one: the write before it must be undone, the one after it never lands.
-  const failId = failIds[1]
+test("an apply adds one statement per batch of writes", async () => {
+  const ids = [...manyIds.slice(0, 2 * PRODUCT_UPDATE_BATCH), ...[...twins.values()].map((t) => t.a)]
+  const { result, statements } = await countStatements(async (tx) => {
+    const r = await runBulkPrice({ action: "reprice", target: { ids }, dryRun: false }, tx)
+    const [{ n }] = await tx<{ n: number }[]>`
+      SELECT COUNT(*)::int AS n FROM products WHERE id IN ${tx(ids)} AND price = 1`
+    assert.equal(n, 0, "every stale row was written")
+    // Batched, but still one audit entry per product, attributed to the actor.
+    const [{ audited }] = await tx<{ audited: number }[]>`
+      SELECT COUNT(*)::int AS audited FROM audit.audit_log
+      WHERE table_name = 'products' AND action = 'UPDATE' AND actor = ${TAG}
+        AND txid = txid_current() AND row_id IN ${tx(ids.slice(0, 2 * PRODUCT_UPDATE_BATCH).map(String))}`
+    assert.equal(audited, 2 * PRODUCT_UPDATE_BATCH)
+    return r
+  })
+  // Minus the two check queries above.
+  const engine = statements - 2
+  assert.equal(result.totals.price_changed, 2 * PRODUCT_UPDATE_BATCH)
+  console.log(`# apply writing ${2 * PRODUCT_UPDATE_BATCH} products: ${engine} statements`)
+  assert.ok(engine <= 10 + 2, `${engine} statements`)
+})
+
+/** A trigger that refuses any UPDATE of this one product, for the length of fn. */
+async function withFailingProduct(id: number, fn: () => Promise<void>): Promise<void> {
   try {
     await sql.unsafe(`
       CREATE OR REPLACE FUNCTION ${FAIL_FN}() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN
-        IF NEW.id = ${Number(failId)} THEN RAISE EXCEPTION 'bulktest says no'; END IF;
+        IF NEW.id = ${Number(id)} THEN RAISE EXCEPTION 'bulktest says no'; END IF;
         RETURN NEW;
       END $$`)
     await sql.unsafe(`CREATE TRIGGER ${FAIL_FN} BEFORE UPDATE ON products FOR EACH ROW EXECUTE FUNCTION ${FAIL_FN}()`)
-
-    await assert.rejects(
-      withActor(TAG, (tx) => runBulkPrice({ action: "reprice", target: { ids: failIds }, dryRun: false }, tx)),
-      (err: unknown) => err instanceof BulkPriceError && err.message === `${TAG} fail 2: bulktest says no`,
-    )
+    await fn()
   } finally {
     await dropFailTrigger()
   }
+}
+
+test("one failing row rolls the whole batch back", async () => {
+  // The middle one: the write before it must be undone, the one after it never lands.
+  await withFailingProduct(failIds[1], () => assert.rejects(
+    withActor(TAG, (tx) => runBulkPrice({ action: "reprice", target: { ids: failIds }, dryRun: false }, tx)),
+    (err: unknown) => err instanceof BulkPriceError && err.message === `${TAG} fail 2: bulktest says no`,
+  ))
   for (const row of await storedRows(failIds)) assert.equal(row.price, 1, `product ${row.id} untouched`)
+})
+
+test("a failure in a later batch undoes the earlier batches too", async () => {
+  const ids = manyIds.slice(0, PRODUCT_UPDATE_BATCH + 50)
+  const culprit = ids[PRODUCT_UPDATE_BATCH + 30]
+  await withFailingProduct(culprit, () => assert.rejects(
+    withActor(TAG, (tx) => runBulkPrice({ action: "reprice", target: { ids }, dryRun: false }, tx)),
+    (err: unknown) => err instanceof BulkPriceError &&
+      err.message === `${TAG} many ${PRODUCT_UPDATE_BATCH + 31}: bulktest says no`,
+  ))
+  const [{ n }] = await sql<{ n: number }[]>`
+    SELECT COUNT(*)::int AS n FROM products WHERE id IN ${sql(ids)} AND price = 1`
+  assert.equal(n, ids.length, "no row of the batch kept its write")
+})
+
+test("a 1000-product reprice applies in one go", async () => {
+  const ids = manyIds.slice(0, 1000)
+  const started = performance.now()
+  const result = await withActor(TAG, (tx) => runBulkPrice({ action: "reprice", target: { ids }, dryRun: false }, tx))
+  const ms = Math.round(performance.now() - started)
+  console.log(`# 1000-product reprice applied in ${ms} ms`)
+  assert.equal(result.totals.price_changed, 1000)
+  const [{ n }] = await sql<{ n: number }[]>`SELECT COUNT(*)::int AS n FROM products WHERE id IN ${sql(ids)} AND price = 1`
+  assert.equal(n, 0)
+  assert.ok(ms < 20000, `took ${ms} ms`)
+})
+
+test("a reprice at the cap applies in one go", async () => {
+  await sql`DELETE FROM products WHERE id = ${manyIds[manyIds.length - 1]}`
+  const started = performance.now()
+  const result = await withActor(TAG, (tx) => runBulkPrice({ action: "reprice", target: { filters: { store: MANY } }, dryRun: false }, tx))
+  const ms = Math.round(performance.now() - started)
+  console.log(`# ${BULK_PRICE_MAX}-product reprice applied in ${ms} ms`)
+  assert.equal(result.rows.length, BULK_PRICE_MAX)
+  // The first 1000 were repriced by the test above; the rest were stale.
+  assert.equal(result.totals.unchanged, 1000)
+  assert.equal(result.totals.price_changed, BULK_PRICE_MAX - 1000)
+  assert.ok(ms < 30000, `took ${ms} ms`)
 })
 
 test("orders keep their unit price", async () => {
