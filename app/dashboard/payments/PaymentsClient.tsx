@@ -6,6 +6,7 @@ import { DuplicatePaymentPrompt, type DuplicatePayment } from "@/components/Dupl
 import type { PaymentRow } from "@/lib/db"
 import type { Role } from "@/lib/roles"
 import { useSheetOptions } from "@/hooks/useSheetOptions"
+import { useRememberedValue } from "@/hooks/useRememberedValue"
 import { useModalDismiss } from "@/hooks/useModalDismiss"
 import SearchableSelect from "@/components/SearchableSelect"
 import SearchInput from "@/components/SearchInput"
@@ -985,7 +986,9 @@ function AddPaymentForm({
   onAdded: () => void
   onClose: () => void
 }) {
-  const [event, setEvent] = useState("")
+  const [event, setEvent, rememberEvent] = useRememberedValue(
+    "yubisayu.lastPaymentEvent", options ? options.events : null,
+  )
   const [customer, setCustomer] = useState("")
   const [amount, setAmount] = useState("")
   const [account, setAccount] = useState("BCA")
@@ -1036,6 +1039,7 @@ function AddPaymentForm({
         throw new Error(d.error ?? "Failed to save")
       }
       setDuplicate(null)
+      rememberEvent(event)
       setFeedback({ type: "success", message: "Payment added" })
       setCustomer("")
       setAmount("")
@@ -1059,6 +1063,7 @@ function AddPaymentForm({
       })
       if (!res.ok) throw new Error("Failed to tick her claim")
       setDuplicate(null)
+      rememberEvent(event)
       setFeedback({ type: "success", message: "Her claim ticked" })
       setCustomer("")
       setAmount("")
@@ -1421,7 +1426,9 @@ function MobileAddPaymentSheet({
   onClose: () => void
   onAdded: () => void
 }) {
-  const [event, setEvent] = useState("")
+  const [event, setEvent, rememberEvent] = useRememberedValue(
+    "yubisayu.lastPaymentEvent", options ? options.events : null,
+  )
   const [customer, setCustomer] = useState("")
   const [amount, setAmount] = useState("")
   const [account, setAccount] = useState("BCA")
@@ -1475,6 +1482,7 @@ function MobileAddPaymentSheet({
         throw new Error(d.error ?? "Failed to save")
       }
       setDuplicate(null)
+      rememberEvent(event)
       onAdded()
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save")
@@ -1494,6 +1502,7 @@ function MobileAddPaymentSheet({
       })
       if (!res.ok) throw new Error("Failed to tick her claim")
       setDuplicate(null)
+      rememberEvent(event)
       onAdded()
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save")
