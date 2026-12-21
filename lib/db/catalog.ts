@@ -1,6 +1,7 @@
 import sql from "../db-pool"
 import { tsToString } from "./helpers"
 import type { DBExecutor } from "./actor"
+import { dropFamilyIfEmpty } from "./product-families"
 import type {
   ProductRow, ProductIndoRow, CountryRow, WarehouseRow, KursTierRow, TierFeeBracketRow,
 } from "./types"
@@ -403,7 +404,10 @@ export async function updateProduct(
 }
 
 export async function deleteProduct(id: number, db: DBExecutor = sql): Promise<void> {
-  await db`DELETE FROM products WHERE id = ${id}`
+  const [row] = await db<{ family_id: number | null }[]>`
+    DELETE FROM products WHERE id = ${id} RETURNING family_id`
+  // A family left with no members is deleted too, so its name can be linked again.
+  await dropFamilyIfEmpty(row?.family_id ?? null, db)
 }
 
 // ─── Kurs tiers (Tier Kurs) ────────────────────────────────────────────────

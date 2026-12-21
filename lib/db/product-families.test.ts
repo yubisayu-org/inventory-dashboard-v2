@@ -109,3 +109,145 @@ test("a save that keeps a drifted store is allowed", async () => {
   assert.equal(row.store, "MUJI Ginza")
   assert.equal(row.family_id, famId)
 })
+
+// ─── Family operations ──────────────────────────────────────────────────────
+
+import {
+  linkAsVariants, updateFamily, unlinkFromFamily, deleteFamily, setVariantLabel, FamilyError,
+} from "./product-families"
+import { deleteProduct } from "./catalog"
+
+async function mk(name: string, store = "Longchamp"): Promise<number> {
+  const [p] = await sql<{ id: number }[]>`
+    INSERT INTO products (name, store, price) VALUES (${`${TAG} ${name}`}, ${store}, 1000)
+    RETURNING id`
+  return p.id
+}
+const famOf = async (id: number) =>
+  (await sql`SELECT family_id, variant_label FROM products WHERE id = ${id}`)[0]
+const famExists = async (id: number) =>
+  (await sql`SELECT 1 FROM product_families WHERE id = ${id}`).length > 0
+
+test("linking 5 products makes one family with their labels", async () => {
+  const labels = ["Black", "Navy", "Red", "Green", "Pink"]
+  const ids = await Promise.all(labels.map((l) => mk(`op5 ${l}`)))
+  const fam = await sql.begin((tx) => linkAsVariants(
+    { name: `${TAG} op5`, members: ids.map((id, i) => ({ id, label: labels[i] })) }, tx))
+  assert.equal(fam.store, "Longchamp")
+  assert.deepEqual([...fam.memberIds].sort(), [...ids].sort())
+  for (let i = 0; i < ids.length; i++) {
+    const r = await famOf(ids[i])
+    assert.equal(r.family_id, fam.id)
+    assert.equal(r.variant_label, labels[i])
+  }
+})
+
+test("linking across stores is refused with the per-store count", async () => {
+  const ids = [
+    await mk("xs a"), await mk("xs b"), await mk("xs c"), await mk("xs d"),
+    await mk("xs e", "Longchamp Paris"),
+  ]
+  await assert.rejects(
+    sql.begin((tx) => linkAsVariants(
+      { name: `${TAG} xs`, members: ids.map((id) => ({ id, label: "x" })) }, tx)),
+    (e: unknown) => {
+      assert.ok(e instanceof FamilyError)
+      assert.equal(e.message, "Variants must share one store: Longchamp ×4, Longchamp Paris ×1.")
+      return true
+    },
+  )
+})
+
+test("linking a new colour to an existing family joins it", async () => {
+  const a = await mk("join a"), b = await mk("join b"), c = await mk("join c")
+  const fam = await sql.begin((tx) => linkAsVariants(
+    { name: `${TAG} join`, members: [{ id: a, label: "A" }, { id: b, label: "B" }] }, tx))
+  const joined = await sql.begin((tx) => linkAsVariants(
+    { name: "ignored", members: [{ id: a, label: "A" }, { id: c, label: "C" }] }, tx))
+  assert.equal(joined.id, fam.id)
+  assert.equal(joined.name, `${TAG} join`)
+  assert.equal((await famOf(c)).family_id, fam.id)
+  assert.equal((await famOf(c)).variant_label, "C")
+})
+
+test("products from two families cannot be linked", async () => {
+  const ids = [await mk("two a"), await mk("two b"), await mk("two c"), await mk("two d")]
+  await sql.begin(async (tx) => {
+    await linkAsVariants({ name: `${TAG} two1`, members: [{ id: ids[0], label: "a" }, { id: ids[1], label: "b" }] }, tx)
+    await linkAsVariants({ name: `${TAG} two2`, members: [{ id: ids[2], label: "c" }, { id: ids[3], label: "d" }] }, tx)
+  })
+  await assert.rejects(
+    sql.begin((tx) => linkAsVariants(
+      { name: "x", members: [{ id: ids[0], label: "a" }, { id: ids[2], label: "c" }] }, tx)),
+    (e: unknown) => {
+      assert.ok(e instanceof FamilyError)
+      assert.match(e.message, /familytest two1/)
+      assert.match(e.message, /familytest two2/)
+      return true
+    },
+  )
+})
+
+test("at least two members are needed", async () => {
+  const a = await mk("solo")
+  await assert.rejects(
+    sql.begin((tx) => linkAsVariants({ name: `${TAG} solo`, members: [{ id: a, label: "A" }] }, tx)),
+    FamilyError,
+  )
+})
+
+test("changing the family's store moves every variant", async () => {
+  const a = await mk("mv a"), b = await mk("mv b")
+  const fam = await sql.begin((tx) => linkAsVariants(
+    { name: `${TAG} mv`, members: [{ id: a, label: "A" }, { id: b, label: "B" }] }, tx))
+  await sql.begin((tx) => updateFamily(fam.id, { store: "Longchamp Paris" }, tx))
+  const rows = await sql`SELECT store FROM products WHERE id IN ${sql([a, b])}`
+  assert.deepEqual(rows.map((r) => r.store), ["Longchamp Paris", "Longchamp Paris"])
+  const [f] = await sql`SELECT store FROM product_families WHERE id = ${fam.id}`
+  assert.equal(f.store, "Longchamp Paris")
+  await sql.begin((tx) => updateFamily(fam.id, { name: `${TAG} mv renamed` }, tx))
+  const [g] = await sql`SELECT name FROM product_families WHERE id = ${fam.id}`
+  assert.equal(g.name, `${TAG} mv renamed`)
+})
+
+test("the last variant leaving deletes the family, and the name can be linked again", async () => {
+  const a = await mk("gone a"), b = await mk("gone b")
+  const members = [{ id: a, label: "A" }, { id: b, label: "B" }]
+  const fam = await sql.begin((tx) => linkAsVariants({ name: `${TAG} gone`, members }, tx))
+  await sql.begin((tx) => unlinkFromFamily(a, tx))
+  assert.equal(await famExists(fam.id), true)
+  assert.equal((await famOf(a)).family_id, null)
+  assert.equal((await famOf(a)).variant_label, null)
+  await sql.begin((tx) => unlinkFromFamily(b, tx))
+  assert.equal(await famExists(fam.id), false)
+  const again = await sql.begin((tx) => linkAsVariants({ name: `${TAG} gone`, members }, tx))
+  assert.notEqual(again.id, fam.id)
+})
+
+test("deleting the last member product deletes the family", async () => {
+  const a = await mk("del a"), b = await mk("del b")
+  const fam = await sql.begin((tx) => linkAsVariants(
+    { name: `${TAG} del`, members: [{ id: a, label: "A" }, { id: b, label: "B" }] }, tx))
+  await sql.begin((tx) => deleteProduct(a, tx))
+  assert.equal(await famExists(fam.id), true)
+  await sql.begin((tx) => deleteProduct(b, tx))
+  assert.equal(await famExists(fam.id), false)
+})
+
+test("deleting a family unlinks its products and clears their labels", async () => {
+  const a = await mk("df a"), b = await mk("df b")
+  const fam = await sql.begin((tx) => linkAsVariants(
+    { name: `${TAG} df`, members: [{ id: a, label: "A" }, { id: b, label: "B" }] }, tx))
+  await sql.begin((tx) => deleteFamily(fam.id, tx))
+  assert.equal(await famExists(fam.id), false)
+  assert.equal((await famOf(a)).family_id, null)
+  assert.equal((await famOf(a)).variant_label, null)
+})
+
+test("a variant label can be set and cleared", async () => {
+  const a = await mk("lbl a")
+  await sql.begin((tx) => setVariantLabel(a, "Teal", tx))
+  assert.equal((await famOf(a)).variant_label, "Teal")
+  await sql.begin((tx) => setVariantLabel(a, null, tx))
+  assert.equal((await famOf(a)).variant_label, null)
+})
