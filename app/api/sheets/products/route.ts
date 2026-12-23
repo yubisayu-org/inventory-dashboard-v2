@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
 import { requireSession, requireOwner } from "@/lib/api"
-import { getProductsPaginated, getProductStores, addProduct, getCountries, withActor } from "@/lib/db"
+import { getProductsPaginated, getProductStores, addProduct, addProductToFamilyOf, getCountries, withActor } from "@/lib/db"
 import { computeProductPrice, PricingInputError } from "@/lib/pricing-server"
+import { parseProductFilters } from "@/lib/product-filters"
 import { toFlatFeeMode, toPricingMethod } from "@/lib/pricing"
 
 export async function GET(req: NextRequest) {
@@ -20,13 +21,7 @@ export async function GET(req: NextRequest) {
       const result = await getProductsPaginated({
         page,
         pageSize,
-        search: params.get("search") ?? undefined,
-        name: params.get("name") ?? undefined,
-        store: params.get("store") ?? undefined,
-        type: params.get("type") ?? undefined,
-        country: params.get("country") ?? undefined,
-        valas: (params.get("valas") as "filled" | "blank" | null) ?? undefined,
-        gram: (params.get("gram") as "filled" | "blank" | null) ?? undefined,
+        ...parseProductFilters(Object.fromEntries(params)),
         sortKey: params.get("sortKey") ?? undefined,
         sortDir: (params.get("sortDir") as "asc" | "desc") ?? undefined,
         skipCount: params.get("skipCount") === "true",
@@ -72,7 +67,7 @@ export async function POST(req: NextRequest) {
       // ignored. Profit Margin and Tier Fee keep storing the client-computed price.
       const priced = await computeProductPrice({ pricingMethod, flatFeeMode, countryId, body, db: tx })
 
-      return addProduct({
+      const created = await addProduct({
         name: String(name).trim(),
         store: String(store ?? "").trim(),
         price: priced.price,
@@ -98,6 +93,14 @@ export async function POST(req: NextRequest) {
         pricingMethod,
         flatFeeMode,
       }, tx)
+      // "Duplicate as variant" from an order request: the copy joins the family of the
+      // product it was copied from, if that product has one.
+      const variantOf = Number(body.variantOf)
+      if (Number.isInteger(variantOf) && variantOf > 0) {
+        const label = typeof body.variantLabel === "string" ? body.variantLabel : null
+        await addProductToFamilyOf(created.id, variantOf, label, tx)
+      }
+      return created
     })
 
     return NextResponse.json({ success: true, id: result.id })

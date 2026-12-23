@@ -55,6 +55,32 @@ import type { DBExecutor } from "./db/actor"
  */
 export class PricingInputError extends Error {}
 
+/**
+ * Settings lookups remembered for the length of one bulk action, so pricing N products costs
+ * one lookup per kind (and per country) rather than one per product. Pass the same cache to
+ * every computeProductPrice call of the batch; leave it out for a single save, which then
+ * reads exactly as it always has.
+ *
+ * Only safe while nothing in the same transaction changes the settings it remembers — the
+ * bulk price engine writes products, never settings.
+ */
+export class PricingInputsCache {
+  private readonly memo = new Map<string, Promise<unknown>>()
+
+  get<T>(key: string, load: () => Promise<T>): Promise<T> {
+    let hit = this.memo.get(key) as Promise<T> | undefined
+    if (!hit) {
+      hit = load()
+      this.memo.set(key, hit)
+    }
+    return hit
+  }
+}
+
+function lookup<T>(cache: PricingInputsCache | undefined, key: string, load: () => Promise<T>): Promise<T> {
+  return cache ? cache.get(key, load) : load()
+}
+
 export interface ComputedPricing {
   /** Whole rupiah, for the INTEGER products.price column. */
   price: number
@@ -141,8 +167,10 @@ export async function computeProductPrice(opts: {
   body: Record<string, unknown>
   db: DBExecutor
   current?: { price: number; tieredKurs: number | null; profitFixed: number }
+  /** Memoised settings lookups for a bulk action; see PricingInputsCache. */
+  inputs?: PricingInputsCache
 }): Promise<ComputedPricing> {
-  const { pricingMethod, flatFeeMode, countryId, body, db, current } = opts
+  const { pricingMethod, flatFeeMode, countryId, body, db, current, inputs: cache } = opts
 
   // Both Rate methods price as `valas × a rate this country configures`, so a Rate row with
   // no country has no rate to be charged at and no currency to have a valas in. Rejected
@@ -158,7 +186,7 @@ export async function computeProductPrice(opts: {
   }
 
   if (pricingMethod === "flat_fee") {
-    const { flatFee: fixedFee, flatFeePct, flatFeeMin } = await getFlatFeeSettings(db)
+    const { flatFee: fixedFee, flatFeePct, flatFeeMin } = await lookup(cache, "flatFee", () => getFlatFeeSettings(db))
 
     // With a country the base is bought in foreign currency, so cost is landed cost —
     // converted goods plus freight — and is DERIVED, not typed. Without one it is the
@@ -196,7 +224,7 @@ export async function computeProductPrice(opts: {
   // Valas mode: a Markup Tier product WITH a country. The country supplies the rate and the
   // freight rate; the brackets themselves are shared by every country (migrations 056/057).
   if (pricingMethod === "tier_fee" && countryId != null) {
-    const { brackets, roundTo } = await getTierFeeValasInputs(db)
+    const { brackets, roundTo } = await lookup(cache, "tierFeeValas", () => getTierFeeValasInputs(db))
     const inputs = landedInputs(body)
     const landed = Math.round(landedCost(inputs))
 
@@ -231,7 +259,7 @@ export async function computeProductPrice(opts: {
   if (pricingMethod === "flat_kurs") {
     const valas = Number(body.valas) || 0
     const kurs = Number(body.kurs) || 0
-    const { flatKurs, roundTo } = await getFlatKursInputs(countryId, db)
+    const { flatKurs, roundTo } = await lookup(cache, `flatKurs:${countryId}`, () => getFlatKursInputs(countryId, db))
 
     // From the live table, never from the body — the charged rate IS this method's entire
     // margin, so a client-supplied one would be a client-supplied margin. `kurs` is the
@@ -323,7 +351,7 @@ export async function computeProductPrice(opts: {
 
   const valas = Number(body.valas) || 0
   const kurs = Number(body.kurs) || 0
-  const { kursTiers, roundTo } = await getTierKursInputs(countryId, db)
+  const { kursTiers, roundTo } = await lookup(cache, `tierKurs:${countryId}`, () => getTierKursInputs(countryId, db))
 
   // Resolved from the live table, never from the body. The fallback is `kurs` —
   // the same rate cost is booked at — so a country with no brackets yields a

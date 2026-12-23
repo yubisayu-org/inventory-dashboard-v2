@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server"
 import { requireSession, requireOwner } from "@/lib/api"
 import {
-  updateProduct, deleteProduct, setProductActive, getProductPricingContext, getProduct, withActor,
+  deleteProduct, setProductActive, getProduct, setVariantLabel, unlinkFromFamily, withActor,
 } from "@/lib/db"
-import { computeProductPrice, PricingInputError } from "@/lib/pricing-server"
-import { toFlatFeeMode, toPricingMethod } from "@/lib/pricing"
+import { PricingInputError } from "@/lib/pricing-server"
+import { saveProduct, FamilyStoreError } from "@/lib/product-save-server"
 
 type Params = { params: Promise<{ id: string }> }
 
@@ -46,13 +46,23 @@ export async function PATCH(req: NextRequest, { params }: Params) {
 
   try {
     const body = await req.json()
-    if (typeof body.isActive !== "boolean") {
-      return NextResponse.json({ error: "isActive (boolean) is required" }, { status: 400 })
+    const hasActive = typeof body.isActive === "boolean"
+    const hasLabel = body.variantLabel === null || typeof body.variantLabel === "string"
+    const unlink = body.unlinkFamily === true
+    if (!hasActive && !hasLabel && !unlink) {
+      return NextResponse.json(
+        { error: "isActive, variantLabel or unlinkFamily is required" },
+        { status: 400 },
+      )
     }
-    await withActor(session.user.email, (tx) => setProductActive(id, body.isActive, tx))
+    await withActor(session.user.email, async (tx) => {
+      if (hasActive) await setProductActive(id, body.isActive, tx)
+      if (hasLabel) await setVariantLabel(id, body.variantLabel?.trim() || null, tx)
+      if (unlink) await unlinkFromFamily(id, tx)
+    })
     return NextResponse.json({ success: true })
   } catch (err) {
-    console.error("Failed to toggle product active:", err)
+    console.error("Failed to update product:", err)
     return NextResponse.json({ error: "Failed to update product" }, { status: 500 })
   }
 }
@@ -75,72 +85,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
       return NextResponse.json({ error: "name is required" }, { status: 400 })
     }
 
-    await withActor(session.user.email, async (tx) => {
-      const current = await getProductPricingContext(id, tx)
-
-      // This is a FULL-ROW update, and several callers rebuild the whole payload
-      // just to change one field (e.g. the inline store editor). Treat an absent
-      // pricingMethod or countryId as "leave it alone" so those callers can't
-      // accidentally reclassify a product or strip its country; an explicit null
-      // still clears the country.
-      //
-      // countryId matters especially for Tier Kurs, whose rate is DERIVED from it:
-      // treating absent as null would find no brackets, collapse the spread to 0,
-      // and silently reprice the product down to bare cost with no error.
-      const pricingMethod =
-        body.pricingMethod === undefined
-          ? current.pricingMethod
-          : toPricingMethod(body.pricingMethod)
-      // Same keep-if-absent rule as pricingMethod: a caller that rebuilds the row to change
-      // one field must not silently flip a percent-mode Flat Fee row back to fixed.
-      const flatFeeMode =
-        body.flatFeeMode === undefined
-          ? current.flatFeeMode
-          : toFlatFeeMode(body.flatFeeMode)
-      const countryId =
-        body.countryId === undefined
-          ? current.countryId
-          : body.countryId != null
-            ? Number(body.countryId)
-            : null
-
-      const priced = await computeProductPrice({
-        pricingMethod,
-        flatFeeMode,
-        countryId,
-        body,
-        db: tx,
-        current: { price: current.price, tieredKurs: current.tieredKurs, profitFixed: current.profitFixed },
-      })
-
-      return updateProduct(id, {
-        name: String(body.name).trim(),
-        store: String(body.store ?? "").trim(),
-        price: priced.price,
-        gram: Number(body.gram) || 0,
-        // The resolved countryId, not the raw body value: otherwise country_id
-        // could go NULL while tiered_kurs was resolved from the old country, and
-        // the row would contradict itself.
-        countryId,
-        valas: Number(body.valas) || 0,
-        kurs: Number(body.kurs) || 0,
-        tieredKurs: priced.tieredKurs,
-        cargoPerKg: Number(body.cargoPerKg) || 0,
-        profitPct: Number(body.profitPct) || 0,
-        operationalFee: Number(body.operationalFee ?? 5000),
-        packingFee: Number(body.packingFee ?? 5000),
-        // priced.cost is non-null only for the two valas fee modes, where cost is landed
-        // cost rather than a typed figure and the server resolves it.
-        //
-        // `|| 0` inside the parens rather than a third `??` — see the POST handler: NaN is
-        // neither null nor undefined, so `??` would let it through to an INTEGER column.
-        cost: priced.cost ?? (Number(body.cost) || 0),
-        // Server-resolved for flat_fee, the body's own value otherwise.
-        profitFixed: priced.profitFixed ?? (Number(body.profitFixed) || 0),
-        pricingMethod,
-        flatFeeMode,
-      }, tx)
-    })
+    await withActor(session.user.email, (tx) => saveProduct(id, body, tx))
 
     return NextResponse.json({ success: true })
   } catch (err) {
@@ -148,6 +93,10 @@ export async function PUT(req: NextRequest, { params }: Params) {
     // country, say. Their problem, not ours, so 400 with the reason rather than a 500.
     if (err instanceof PricingInputError) {
       return NextResponse.json({ error: err.message }, { status: 400 })
+    }
+    // A family member's store moving on its own: a conflict with the family, not a bad body.
+    if (err instanceof FamilyStoreError) {
+      return NextResponse.json({ error: err.message }, { status: 409 })
     }
     console.error("Failed to update product:", err)
     return NextResponse.json({ error: "Failed to update product" }, { status: 500 })

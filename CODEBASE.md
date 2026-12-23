@@ -361,6 +361,33 @@ Generated client-side using jsPDF (78mm × 100mm label format):
   └────────────────────────────────┘
 ```
 
+### Product Families (variants) and Bulk Pricing
+
+Variants of one product (same price, different colour/size) stay **separate
+`products` rows**, each with its own price, linked by a family
+(migration `137_product_families.sql`):
+
+- `product_families(id, name, store, UNIQUE(name, store))`
+- `products.family_id` → `product_families.id` (`ON DELETE SET NULL`)
+- `products.variant_label` (e.g. "Black", "38")
+
+Rules:
+
+- **One save path.** The edit modal's Save and bulk Reprice / Set store price
+  share one path: `buildProductSaveBody` (`lib/product-save-body.ts`) builds the
+  body, `resolveProductUpdate` / `saveProduct` (`lib/product-save-server.ts`)
+  resolves it on the server. Bulk (`lib/db/bulk-price.ts`,
+  `POST /api/sheets/products/bulk-price`) reuses it, so a bulk "save without
+  changes" equals opening and saving each row by hand. The Add POST, the inline
+  store editor and WhatsApp naming write prices by their own routes.
+- **Store guard.** A family member can't change its store (409); unlink it first.
+- Deleting or unlinking the last member drops the empty family.
+- The products list pages over *list items* (a family counts as one row,
+  `lib/product-list-items.ts`); search also matches the family name.
+- Bulk actions are capped at 5000 rows and preview (dry run) before Confirm.
+- Public roles (`invoice_reader`, `catalogue_public`) have column-level
+  grants, so the new columns stay invisible to them.
+
 ---
 
 ## Environment Variables

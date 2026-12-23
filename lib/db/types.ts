@@ -651,6 +651,10 @@ export interface ProductRow {
   pricingMethod: PricingMethod
   /** False when deactivated — hidden from the List Order item picker. */
   isActive: boolean
+  /** The product family this row belongs to (migration 137), or null. */
+  familyId: number | null
+  /** Short label telling this member apart within its family, e.g. "Black" or "L". */
+  variantLabel: string | null
   createdAt: string
   updatedAt: string
 }

@@ -688,6 +688,7 @@ function DuplicateVariantModal({ row, onClose, onDone }: {
   const [name, setName] = useState(
     row.note.trim() ? `${row.items} — ${row.note.trim()}` : row.items,
   )
+  const [variantLabel, setVariantLabel] = useState("")
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState("")
 
@@ -698,7 +699,7 @@ function DuplicateVariantModal({ row, onClose, onDone }: {
       const productRes = await fetch("/api/sheets/products/variant", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fromProductId: row.productId, name: name.trim() }),
+        body: JSON.stringify({ fromProductId: row.productId, name: name.trim(), variantLabel: variantLabel.trim() }),
       })
       const productData = await productRes.json()
       if (!productRes.ok) throw new Error(productData.error ?? "Failed to create variant")
@@ -744,6 +745,10 @@ function DuplicateVariantModal({ row, onClose, onDone }: {
         <label className="flex flex-col gap-1">
           <span className="text-xs font-medium text-muted">New product name</span>
           <input value={name} onChange={(e) => setName(e.target.value)} className={INPUT_CLS} />
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="text-xs font-medium text-muted">Variant label (optional)</span>
+          <input value={variantLabel} onChange={(e) => setVariantLabel(e.target.value)} placeholder="e.g. Navy" className={INPUT_CLS} />
         </label>
         {error && <p className="text-xs text-red-500">{error}</p>}
         <div className="flex justify-end gap-2">

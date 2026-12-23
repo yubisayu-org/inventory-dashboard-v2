@@ -1,13 +1,27 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import type { ProductRow, CountryRow } from "@/lib/db"
+import type { ProductRow, CountryRow, FamilyMeta } from "@/lib/db"
+import type { BulkTarget } from "@/lib/db/bulk-price"
 import DataGrid, {
   type ColumnDef,
   type SortingState,
   type ColumnFiltersState,
   type PaginationState,
+  type ExpandedLayout,
 } from "@/components/DataGrid"
+import SelectionActionBar from "@/components/SelectionActionBar"
+import MobileActionSheet from "@/components/MobileActionSheet"
+import {
+  buildListItems, familyCheckState, toggleFamily, toggleProduct, togglePage, pageAllSelected,
+  pageProductIds, bulkTarget, priceRange, hiddenVariantCount, productFiltersFrom,
+  effectiveSelection, hiddenVariantsNote, selectionCount,
+  type ListItem, type CheckState,
+} from "@/lib/product-list-items"
+import { LinkVariantsDialog, FamilyMenu, FamilyEditDialog, unlinkFamily } from "./FamilyDialogs"
+import { MethodPill, SelectBox, chipCls } from "./ProductBits"
+import BulkPriceDialog from "./BulkPriceDialog"
+import { knownTargetRows, sharedValas, sharedCurrency, savedMessage } from "@/lib/bulk-preview"
 import { usePaginatedFetch, type PageData } from "@/hooks/usePaginatedFetch"
 import { useRememberedValue } from "@/hooks/useRememberedValue"
 import ToggleSwitch from "@/components/ToggleSwitch"
@@ -32,6 +46,7 @@ import { useCopyFeedback } from "@/hooks/useCopyFeedback"
 import { useProductDefaults } from "@/hooks/useProductDefaults"
 import { useLiveIdrRate, markupRate } from "@/hooks/useLiveIdrRate"
 import { DEFAULT_PRODUCT_DEFAULTS } from "@/lib/product-defaults"
+import { buildProductSaveBody } from "@/lib/product-save-body"
 
 const PAGE_SIZE = 25
 
@@ -165,12 +180,100 @@ function methodNeedsCountry(m: PricingMethod) {
  *  presence to pick between a rupiah base cost and a foreign-currency one. Callers key on
  *  `countryId != null` rather than on the method for anything currency-related. */
 
+/** The read-only figure columns, one renderer each, shared by the table's cells and a
+ *  family's variant rows so the two can't drift apart. */
+const FIGURE_CELLS: Record<string, (p: ProductRow) => React.ReactNode> = {
+  countryName: (p) => <span className="text-muted-strong">{p.countryName || "—"}</span>,
+  valas: (p) => <span className="tabular-nums">{p.pricingMethod !== "tier_fee" ? fmt(p.valas) : "—"}</span>,
+  gram: (p) => <span className="tabular-nums">{p.gram ? fmt(p.gram) : "—"}</span>,
+  kurs: (p) => <span className="tabular-nums">{p.pricingMethod !== "tier_fee" ? fmt(p.kurs) : "—"}</span>,
+  // Only Tier Kurs rows have one; the rest store NULL.
+  tieredKurs: (p) => (
+    <span className="tabular-nums">{isKursProduct(p) && p.tieredKurs != null ? fmt(p.tieredKurs) : "—"}</span>
+  ),
+  // Tier Kurs books freight into its cost too, so its rate is no longer a dash.
+  cargoPerKg: (p) => <span className="tabular-nums">{isAbroad(p) || isKursProduct(p) ? fmt(p.cargoPerKg) : "—"}</span>,
+  profitPct: (p) => <span className="tabular-nums">{isAbroad(p) ? `${p.profitPct}%` : "—"}</span>,
+  operationalFee: (p) => <span className="tabular-nums">{isAbroad(p) ? fmt(p.operationalFee) : "—"}</span>,
+  packingFee: (p) => <span className="tabular-nums">{isAbroad(p) ? fmt(p.packingFee) : "—"}</span>,
+  cost: (p) => <span className="tabular-nums">{usesRupiahCost(p) ? fmt(p.cost) : "—"}</span>,
+  // One unit throughout: rupiah. Every fee-bearing row snapshots its fee onto
+  // profit_fixed, valas-mode Markup included — this used to read a separate
+  // foreign-currency fee column for those, which no longer exists.
+  profitFixed: (p) => <span className="tabular-nums">{usesRupiahCost(p) ? fmt(p.profitFixed) : "—"}</span>,
+}
+
+/** Columns whose cells sit right-aligned (`meta.align`), for the variant rows to match. */
+const RIGHT_ALIGNED = new Set([
+  "price", "valas", "gram", "kurs", "tieredKurs", "cargoPerKg", "profitPct",
+  "operationalFee", "packingFee", "cost", "profitFixed",
+])
+
+const miniBtnCls =
+  "inline-flex items-center gap-1 h-7 px-2.5 text-xs font-medium rounded-lg border border-cream-border bg-white text-muted-strong hover:border-brand hover:text-brand whitespace-nowrap transition-colors"
+
+// One renderer per figure column, read by both the cells and the variant rows.
+/** A read-only figure column whose cell is its FIGURE_CELLS renderer. */
+function figureColumn(
+  key: keyof ProductRow & string,
+  header: string,
+  size: number,
+  extra: Partial<ColumnDef<ListItem, unknown>> = {},
+): ColumnDef<ListItem, unknown> {
+  return {
+    accessorKey: key,
+    header,
+    size,
+    filterFn: "numeric",
+    enableColumnFilter: false,
+    cell: ({ row }) => FIGURE_CELLS[key](row.original),
+    ...(RIGHT_ALIGNED.has(key) ? { meta: { align: "right" } } : {}),
+    ...extra,
+  } as ColumnDef<ListItem, unknown>
+}
+
+/** What the bulk price dialog opens for: one action over one target. Set by the family
+ *  row's buttons and the selection bar alike, through `openBulk`. */
+export type BulkRequest = { action: "reprice" | "set_valas"; target: BulkTarget }
+
 // ─── Main component ────────────────────────────────────────────────────────
 
 export default function ProductsPageClient() {
   // Current page of rows + total — both come from the server now.
+  // `data` is the MATCHING products of the page's groups, flat (the mobile cards read it as
+  // is); `families` is the meta over all members of every family on the page. The desktop
+  // grid folds the two into one item per top-level row (`listItems` below).
   const [data, setData] = useState<ProductRow[]>([])
   const [totalCount, setTotalCount] = useState(0)
+  const [families, setFamilies] = useState<Record<number, FamilyMeta>>({})
+  // Matching PRODUCTS (not top-level rows), for "Select all N matching products".
+  const [productCount, setProductCount] = useState(0)
+  // Every product row seen this visit, so a selection that spans pages can still name its
+  // products in the Link dialog.
+  const knownRowsRef = useRef(new Map<number, ProductRow>())
+
+  // ── Selection ──
+  // Product ids, never family ids: ticking a family adds all of its members. Task 8's bulk
+  // price dialog reads both of these, and calls clearSelection after a save.
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set())
+  // True after "Select all N matching products": the target is then the filter, which the
+  // server resolves, not the ids ticked here.
+  const [selectAllMatching, setSelectAllMatching] = useState(false)
+  const clearSelection = useCallback(() => {
+    setSelectedIds(new Set())
+    setSelectAllMatching(false)
+  }, [])
+
+  // The bulk price dialog's request, set by a family row's buttons or the selection bar.
+  const [bulkRequest, setBulkRequest] = useState<BulkRequest | null>(null)
+  const openBulk = useCallback((req: BulkRequest) => setBulkRequest(req), [])
+  // "Saved N products" after a bulk save, from the server's totals.
+  const [bulkNotice, setBulkNotice] = useState("")
+
+  const [linkDialog, setLinkDialog] = useState<{ products: ProductRow[]; keptCount: number } | null>(null)
+  const [expandedFamilies, setExpandedFamilies] = useState<Set<number>>(() => new Set())
+  const [familySheet, setFamilySheet] = useState<FamilyMeta | null>(null)
+  const [familyEdit, setFamilyEdit] = useState<{ family: FamilyMeta; focus: "name" | "store" } | null>(null)
   // Dropdown data: the FULL country + distinct-store lists. These can't be
   // derived from a single page of products, so they load once from the meta
   // endpoint (a GET with no `page` param).
@@ -248,9 +351,65 @@ export default function ProductsPageClient() {
   }, [sorting])
 
   const onData = useCallback((d: PageData) => {
-    setData(d.rows as ProductRow[])
+    const page = d as PageData & { families?: Record<number, FamilyMeta>; productCount?: number }
+    const rows = d.rows as ProductRow[]
+    setData(rows)
     setTotalCount(d.totalCount)
+    setFamilies(page.families ?? {})
+    // -1 when the server skipped the count (same shape, another page): keep the last one.
+    if (typeof page.productCount === "number" && page.productCount >= 0) setProductCount(page.productCount)
+    for (const r of rows) knownRowsRef.current.set(r.id, r)
   }, [])
+
+  // A new search or filter is a new set of products, so a selection made under the old one
+  // no longer means what it did — "all matching" least of all.
+  useEffect(() => { clearSelection() }, [fetchFilters, globalFilter, clearSelection])
+
+  const listItems = useMemo(() => buildListItems(data, families), [data, families])
+
+  // What the screen shows as ticked — exactly what the bulk target will touch. Under "all
+  // matching" that is the visible matching products only (the filter never reaches a member
+  // the search hid), whatever was ticked by hand. See effectiveSelection.
+  const effectiveSelected = useMemo(
+    () => effectiveSelection({ selected: selectedIds, selectAllMatching, items: listItems }),
+    [selectAllMatching, selectedIds, listItems],
+  )
+  // Any tick by hand ends "all matching", starting from what the page showed as ticked.
+  const changeSelection = useCallback((fn: (s: Set<number>) => Set<number>) => {
+    setSelectedIds(fn(effectiveSelected))
+    setSelectAllMatching(false)
+  }, [effectiveSelected])
+  const barCount = selectionCount({ selected: selectedIds, selectAllMatching, productCount })
+  const currentFilters = useMemo(() => productFiltersFrom(globalFilter, fetchFilters), [globalFilter, fetchFilters])
+  const selectionTarget = useCallback(
+    () => bulkTarget({ selectAllMatching, filters: currentFilters, selected: selectedIds }),
+    [selectAllMatching, currentFilters, selectedIds],
+  )
+
+  // The target's products as the page last fetched them, for the Set store price dialog's
+  // "Current" and currency hints — null when the page can't name every one of them.
+  const bulkKnown = useMemo(() => {
+    if (!bulkRequest) return null
+    const byId = new Map(knownRowsRef.current)
+    for (const r of data) byId.set(r.id, r)
+    const rows = knownTargetRows(bulkRequest.target, { byId, families, pageRows: data, productCount })
+    return rows ? { valas: sharedValas(rows), currency: sharedCurrency(rows) } : null
+  }, [bulkRequest, data, families, productCount])
+
+  const openLinkDialog = useCallback(() => {
+    const byId = new Map(knownRowsRef.current)
+    for (const r of data) byId.set(r.id, r)
+    const products: ProductRow[] = []
+    let kept = 0
+    for (const id of selectedIds) {
+      const r = byId.get(id)
+      // A ticked id with no row is a family member hidden by the search — already in its
+      // family, so it stays as it is.
+      if (r) products.push(r)
+      else kept++
+    }
+    setLinkDialog({ products, keptCount: kept })
+  }, [data, selectedIds])
 
   const { fetchState, refresh } = usePaginatedFetch({
     endpoint: "/api/sheets/products",
@@ -359,37 +518,77 @@ export default function ProductsPageClient() {
     }
   }, [])
 
+  // A variant's "unlink": it leaves the family and becomes a product on its own. Unlinking
+  // the last one drops the family (the server does that).
+  const handleUnlinkVariant = useCallback(async (row: ProductRow) => {
+    try {
+      const res = await fetch(`/api/sheets/products/${row.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ unlinkFamily: true }),
+      })
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? "Failed")
+      refreshRef.current()
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Failed to unlink")
+    }
+  }, [])
+
   // Mobile sort toggle reads/writes the `id` sort direction.
   const mobileIdDesc = (sorting.find((s) => s.id === "id")?.desc) ?? true
 
-  const columns = useMemo<ColumnDef<ProductRow, unknown>[]>(() => [
+  const columns = useMemo<ColumnDef<ListItem, unknown>[]>(() => [
     {
       accessorKey: "id",
       header: "ID",
       enableColumnFilter: false,
       size: 60,
+      // A family's id is negative by construction (-familyId); it is not a product id.
+      cell: ({ row }) => (row.original.family ? "" : row.original.id),
     },
     {
       accessorKey: "name",
       header: "Name",
       size: 290,
       filterFn: "textContains",
-      cell: ({ row }) => (
-        <span className="inline-flex items-center gap-1">
-          <span className="font-medium whitespace-nowrap">{row.original.name}</span>
-          <CopyButton value={`${row.original.name} ${fmt(row.original.price)}`} label="Copy name & price" />
-          {!row.original.isActive && (
-            <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-surface-sunken text-muted border border-cream-border whitespace-nowrap">Inactive</span>
-          )}
-        </span>
-      ),
+      cell: ({ row }) => {
+        const p = row.original
+        if (p.family) {
+          const hidden = hiddenVariantCount(p.family)
+          return (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="font-semibold whitespace-nowrap">{p.name}</span>
+              {hidden > 0 ? (
+                <span className="text-xs text-muted whitespace-nowrap">{p.family.rows.length} of {p.family.variantCount} match</span>
+              ) : (
+                <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-medium bg-brand/10 text-brand whitespace-nowrap">{p.family.variantCount} variants</span>
+              )}
+              {!p.isActive && (
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-surface-sunken text-muted border border-cream-border whitespace-nowrap">Inactive</span>
+              )}
+            </span>
+          )
+        }
+        return (
+          <span className="inline-flex items-center gap-1">
+            <span className="font-medium whitespace-nowrap">{p.name}</span>
+            <CopyButton value={`${p.name} ${fmt(p.price)}`} label="Copy name & price" />
+            {!p.isActive && (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-surface-sunken text-muted border border-cream-border whitespace-nowrap">Inactive</span>
+            )}
+          </span>
+        )
+      },
     },
     {
       accessorKey: "store",
       header: "Store",
       size: 120,
       filterFn: "textContains",
-      cell: ({ row }) => (
+      cell: ({ row }) => row.original.family ? (
+        // A family's store moves for all its variants at once, from its ⋯ menu.
+        <span className="uppercase whitespace-nowrap" title="Change from the family's ⋯ menu">{row.original.store || "—"}</span>
+      ) : (
         <EditableStoreCell
           row={row.original}
           listId={STORE_LIST_ID}
@@ -403,7 +602,14 @@ export default function ProductsPageClient() {
       size: 110,
       filterFn: "numeric",
       enableColumnFilter: false,
-      cell: ({ row }) => <span className="tabular-nums font-medium">{fmt(row.original.price)}</span>,
+      cell: ({ row }) => {
+        const range = row.original.family ? priceRange(row.original.family) : null
+        return (
+          <span className="tabular-nums font-medium whitespace-nowrap">
+            {range ? `${fmt(range[0])} – ${fmt(range[1])}` : fmt(row.original.price)}
+          </span>
+        )
+      },
       meta: { align: "right" },
     },
     {
@@ -413,140 +619,19 @@ export default function ProductsPageClient() {
       // accessorFn receives the row DATA, not a Row wrapper.
       accessorFn: (row) => PRICING_METHOD_LABEL[row.pricingMethod],
       filterFn: "textContains",
-      cell: ({ row }) => {
-        const method = row.original.pricingMethod
-        const tone: Record<PricingMethod, string> = {
-          overseas: "bg-blue-50 text-blue-600",
-          tier_fee: "bg-green-50 text-green-600",
-          flat_fee: "bg-amber-50 text-amber-700",
-          tier_kurs: "bg-purple-50 text-purple-600",
-          // One step from its sibling: the pair reads as a family without the two being
-          // mistakable for each other at a glance down the column.
-          flat_kurs: "bg-violet-50 text-violet-600",
-          // Deliberately outside both families' hues — this is the one method that does not
-          // derive its price, so it should not read as a variant of one that does.
-          target_price: "bg-rose-50 text-rose-600",
-        }
-        return (
-          <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-medium ${tone[method]}`}>
-            {PRICING_METHOD_LABEL[method]}
-          </span>
-        )
-      },
+      cell: ({ row }) => <MethodPill method={row.original.pricingMethod} />,
     },
-    {
-      accessorKey: "countryName",
-      header: "Country",
-      size: 70,
-      enableSorting: false,
-      filterFn: "textContains",
-      cell: ({ row }) => <span className="text-muted-strong">{row.original.countryName || "—"}</span>,
-    },
-    {
-      accessorKey: "valas",
-      header: "Valas",
-      size: 90,
-      filterFn: "numeric",
-      enableColumnFilter: false,
-      cell: ({ row }) => <span className="tabular-nums">{row.original.pricingMethod !== "tier_fee" ? fmt(row.original.valas) : "—"}</span>,
-      meta: { align: "right" },
-    },
-    {
-      accessorKey: "gram",
-      header: "Gram",
-      size: 90,
-      filterFn: "numeric",
-      enableColumnFilter: false,
-      cell: ({ row }) => <span className="tabular-nums">{row.original.gram ? fmt(row.original.gram) : "—"}</span>,
-      meta: { align: "right" },
-    },
-    {
-      accessorKey: "kurs",
-      header: "Kurs",
-      size: 90,
-      filterFn: "numeric",
-      enableColumnFilter: false,
-      cell: ({ row }) => <span className="tabular-nums">{row.original.pricingMethod !== "tier_fee" ? fmt(row.original.kurs) : "—"}</span>,
-      meta: { align: "right" },
-    },
-    {
-      accessorKey: "tieredKurs",
-      header: "Tier Rate",
-      size: 100,
-      filterFn: "numeric",
-      enableColumnFilter: false,
-      // Only Tier Kurs rows have one; the rest store NULL.
-      cell: ({ row }) => (
-        <span className="tabular-nums">
-          {isKursProduct(row.original) && row.original.tieredKurs != null
-            ? fmt(row.original.tieredKurs)
-            : "—"}
-        </span>
-      ),
-      meta: { align: "right" },
-    },
-    {
-      accessorKey: "cargoPerKg",
-      header: "Cargo/kg",
-      size: 100,
-      filterFn: "numeric",
-      enableColumnFilter: false,
-      // Tier Kurs books freight into its cost too, so its rate is no longer a dash.
-      cell: ({ row }) => <span className="tabular-nums">{isAbroad(row.original) || isKursProduct(row.original) ? fmt(row.original.cargoPerKg) : "—"}</span>,
-      meta: { align: "right" },
-    },
-    {
-      accessorKey: "profitPct",
-      header: "%",
-      size: 70,
-      filterFn: "numeric",
-      enableColumnFilter: false,
-      cell: ({ row }) => <span className="tabular-nums">{isAbroad(row.original) ? `${row.original.profitPct}%` : "—"}</span>,
-      meta: { align: "right" },
-    },
-    {
-      accessorKey: "operationalFee",
-      header: "Op Fee",
-      size: 100,
-      filterFn: "numeric",
-      enableColumnFilter: false,
-      cell: ({ row }) => <span className="tabular-nums">{isAbroad(row.original) ? fmt(row.original.operationalFee) : "—"}</span>,
-      meta: { align: "right" },
-    },
-    {
-      accessorKey: "packingFee",
-      header: "Pack Fee",
-      size: 100,
-      filterFn: "numeric",
-      enableColumnFilter: false,
-      cell: ({ row }) => <span className="tabular-nums">{isAbroad(row.original) ? fmt(row.original.packingFee) : "—"}</span>,
-      meta: { align: "right" },
-    },
-    {
-      accessorKey: "cost",
-      header: "Base Cost",
-      size: 110,
-      filterFn: "numeric",
-      enableColumnFilter: false,
-      cell: ({ row }) => <span className="tabular-nums">{usesRupiahCost(row.original) ? fmt(row.original.cost) : "—"}</span>,
-      meta: { align: "right" },
-    },
-    {
-      accessorKey: "profitFixed",
-      header: "Fee",
-      size: 110,
-      filterFn: "numeric",
-      enableColumnFilter: false,
-      // One unit throughout: rupiah. Every fee-bearing row snapshots its fee onto
-      // profit_fixed, valas-mode Markup included — this used to read a separate
-      // foreign-currency fee column for those, which no longer exists.
-      cell: ({ row }) => {
-        const p = row.original
-        if (usesRupiahCost(p)) return <span className="tabular-nums">{fmt(p.profitFixed)}</span>
-        return <span className="tabular-nums">—</span>
-      },
-      meta: { align: "right" },
-    },
+    figureColumn("countryName", "Country", 70, { enableSorting: false, filterFn: "textContains", enableColumnFilter: true }),
+    figureColumn("valas", "Valas", 90),
+    figureColumn("gram", "Gram", 90),
+    figureColumn("kurs", "Kurs", 90),
+    figureColumn("tieredKurs", "Tier Rate", 100),
+    figureColumn("cargoPerKg", "Cargo/kg", 100),
+    figureColumn("profitPct", "%", 70),
+    figureColumn("operationalFee", "Op Fee", 100),
+    figureColumn("packingFee", "Pack Fee", 100),
+    figureColumn("cost", "Base Cost", 110),
+    figureColumn("profitFixed", "Fee", 110),
     {
       accessorKey: "createdAt",
       header: "Created",
@@ -566,7 +651,8 @@ export default function ProductsPageClient() {
       enableSorting: false,
       enableColumnFilter: false,
       enableHiding: false,
-      cell: ({ row }) => (
+      // A family has no switch of its own: each variant keeps its own, in the expanded rows.
+      cell: ({ row }) => row.original.family ? null : (
         <ToggleSwitch
           checked={row.original.isActive}
           onChange={(next) => handleToggleActive(row.original, next)}
@@ -577,29 +663,258 @@ export default function ProductsPageClient() {
     {
       id: "actions",
       header: "",
-      size: 80,
+      // Wide enough for a family's three buttons; a product's three icons sit at its left.
+      size: 240,
       enableSorting: false,
       enableColumnFilter: false,
       enableHiding: false,
-      cell: ({ row }) => (
-        <ProductActions
-          row={row.original}
-          countries={countries}
-          stores={stores}
-          onUpdated={() => refreshRef.current()}
-          onDeleted={() => refreshRef.current()}
-          onDuplicate={handleDuplicate}
-        />
-      ),
+      cell: ({ row }) => {
+        const fam = row.original.family
+        if (fam) {
+          // A family's own buttons name the family, whatever is ticked.
+          const target = bulkTarget({ familyId: fam.id, selectAllMatching: false, filters: {}, selected: new Set() })
+          return (
+            <div className="flex items-center gap-1.5">
+              <button type="button" className={miniBtnCls} onClick={() => openBulk({ action: "reprice", target })}>
+                ↻ Reprice
+              </button>
+              <button type="button" className={miniBtnCls} onClick={() => openBulk({ action: "set_valas", target })}>
+                Set store price
+              </button>
+              <FamilyMenu
+                family={fam}
+                onEdit={(focus) => setFamilyEdit({ family: fam, focus })}
+                onChanged={() => refreshRef.current()}
+              />
+            </div>
+          )
+        }
+        return (
+          <ProductActions
+            row={row.original}
+            countries={countries}
+            stores={stores}
+            onUpdated={() => refreshRef.current()}
+            onDeleted={() => refreshRef.current()}
+            onDuplicate={handleDuplicate}
+          />
+        )
+      },
     },
-  ], [countries, stores, handleDuplicate, handleStoreSave, handleToggleActive])
+  ], [countries, stores, handleDuplicate, handleStoreSave, handleToggleActive, openBulk])
+
+  // Our own tick column rather than DataGrid's enableRowSelection: a family row stands for
+  // many product ids, which a one-row-one-key selection can't say.
+  const pageState: CheckState = pageAllSelected(effectiveSelected, listItems)
+    ? "checked"
+    : pageProductIds(listItems).some((id) => effectiveSelected.has(id)) ? "indeterminate" : "unchecked"
+  const selectColumn = useMemo<ColumnDef<ListItem, unknown>>(() => ({
+    id: "select",
+    header: () => (
+      <SelectBox
+        state={pageState}
+        onChange={() => changeSelection((s) => togglePage(s, listItems))}
+        label="Select every product on this page"
+      />
+    ),
+    size: 52,
+    enableSorting: false,
+    enableColumnFilter: false,
+    enableHiding: false,
+    cell: ({ row }) => {
+      const p = row.original
+      const fam = p.family
+      return (
+        <SelectBox
+          state={fam ? familyCheckState(effectiveSelected, fam.memberIds) : effectiveSelected.has(p.id) ? "checked" : "unchecked"}
+          onChange={() => changeSelection((s) => (fam ? toggleFamily(s, fam.memberIds) : toggleProduct(s, p.id)))}
+          label={fam ? `Select every variant of ${p.name}` : `Select ${p.name}`}
+        />
+      )
+    },
+  }), [pageState, changeSelection, listItems, effectiveSelected])
+  const gridColumns = useMemo(() => [selectColumn, ...columns], [selectColumn, columns])
+
+  // A variant row's cell for one column id — the same figures as the table's, quieter.
+  const variantCell = (id: string, r: ProductRow): React.ReactNode => {
+    if (id === "__caret") return null
+    if (id === "select") return (
+      <SelectBox
+        state={effectiveSelected.has(r.id) ? "checked" : "unchecked"}
+        onChange={() => changeSelection((s) => toggleProduct(s, r.id))}
+        label={`Select ${r.name}`}
+      />
+    )
+    if (id === "name") return (
+      <span className="flex items-center gap-1.5 pl-4 min-w-0">
+        {r.variantLabel && <span className={chipCls}>{r.variantLabel}</span>}
+        <span className="text-muted-strong truncate" title={r.name}>{r.name}</span>
+        <CopyButton value={`${r.name} ${fmt(r.price)}`} label="Copy name & price" />
+        {!r.isActive && (
+          <span className="shrink-0 inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-surface-sunken text-muted border border-cream-border whitespace-nowrap">Inactive</span>
+        )}
+      </span>
+    )
+    // Not editable here: a variant's store moves with its family.
+    if (id === "store") return <span className="uppercase whitespace-nowrap text-muted-strong">{r.store || "—"}</span>
+    if (id === "price") return <span className="tabular-nums font-medium">{fmt(r.price)}</span>
+    if (id === "type") return <MethodPill method={r.pricingMethod} />
+    if (FIGURE_CELLS[id]) return FIGURE_CELLS[id](r)
+    if (id === "id" || id === "createdAt" || id === "updatedAt") return r[id]
+    if (id === "active") return (
+      <span onClick={(e) => e.stopPropagation()}>
+        <ToggleSwitch checked={r.isActive} onChange={(next) => handleToggleActive(r, next)} label={`Toggle ${r.name} active`} />
+      </span>
+    )
+    if (id === "actions") return (
+      <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+        <button type="button" onClick={() => handleDuplicate(r)} title="Duplicate" aria-label={`Duplicate ${r.name}`} className="text-faint hover:text-brand transition-colors">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+          </svg>
+        </button>
+        <button type="button" onClick={() => handleUnlinkVariant(r)} className="text-xs text-faint hover:text-brand transition-colors">
+          unlink
+        </button>
+      </div>
+    )
+    return null
+  }
+
+  // A family's matching variants, laid out on the header's own measured widths so each
+  // figure sits under its column. A row opens the edit modal, as a product's card does.
+  const renderVariants = (item: ListItem, layout: ExpandedLayout) => {
+    const fam = item.family
+    if (!fam) return null
+    const hiddenNote = hiddenVariantsNote(fam, effectiveSelected)
+    const nameAt = layout.columnIds.indexOf("name")
+    return (
+      <table className="w-full text-sm" style={{ tableLayout: "fixed" }}>
+        <colgroup>
+          {layout.columnIds.map((id, i) => (
+            <col key={id} style={{ width: layout.widths[i] ? `${layout.widths[i]}px` : undefined }} />
+          ))}
+        </colgroup>
+        <tbody>
+          {fam.rows.map((r, idx) => (
+            <tr
+              key={`${r.id}-${idx}`}
+              onClick={() => setEditingProduct(r)}
+              className={`border-b border-cream-border last:border-b-0 cursor-pointer transition-colors ${effectiveSelected.has(r.id) ? "bg-brand-light/20" : "hover:bg-cream/30"} ${r.isActive ? "" : "opacity-60"}`}
+            >
+              {layout.columnIds.map((id) => (
+                <td key={id} className={`px-4 py-2.5 overflow-hidden ${RIGHT_ALIGNED.has(id) ? "text-right" : ""}`}>
+                  {variantCell(id, r)}
+                </td>
+              ))}
+            </tr>
+          ))}
+          {hiddenNote && (
+            <tr>
+              {nameAt > 0 && <td colSpan={nameAt} />}
+              <td colSpan={layout.columnIds.length - Math.max(0, nameAt)} className="px-4 py-2.5 text-xs text-faint italic">
+                <span className="pl-4">{hiddenNote}</span>
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    )
+  }
+
+  const toggleFamilyOpen = (id: number) =>
+    setExpandedFamilies((prev) => {
+      const next = new Set(prev)
+      if (!next.delete(id)) next.add(id)
+      return next
+    })
+
+  const unlinkFamilyMobile = (fam: FamilyMeta) => unlinkFamily(fam, () => refreshRef.current())
+
+  // One mobile product card: a loose product, or a variant inside an expanded family.
+  const renderMobileProduct = (p: ProductRow, isVariant: boolean, idx = 0) => {
+    // Not isAbroad(p): that gates the desktop-table's overseas-only columns
+    // (profit %, operational/packing fee). This is broader — any product with a
+    // country has a real currency + valas to show, which is also true of both Rate
+    // methods and valas-mode Tier/Flat Fee, not just Profit Margin.
+    const hasValas = p.countryId != null
+    const ticked = effectiveSelected.has(p.id)
+    return (
+      <div
+        key={`${p.id}-${idx}`}
+        onClick={() => setEditingProduct(p)}
+        className={`rounded-xl border border-cream-border bg-white p-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] cursor-pointer active:bg-cream transition-colors ${ticked ? "bg-brand-light/20" : ""} ${p.isActive ? "" : "opacity-60"}`}
+      >
+        <div className="flex items-start gap-3">
+          <div className="pt-0.5 shrink-0 p-1 -m-1" onClick={(e) => e.stopPropagation()}>
+            <SelectBox
+              state={ticked ? "checked" : "unchecked"}
+              onChange={() => changeSelection((sel) => toggleProduct(sel, p.id))}
+              label={`Select ${p.name}`}
+            />
+          </div>
+          <div className="min-w-0 flex-1">
+            {!isVariant && <div className="font-semibold text-foreground text-sm uppercase">{p.store || "—"}</div>}
+            <div className={`text-sm text-foreground flex items-start gap-1 ${isVariant ? "" : "mt-2"}`}>
+              {isVariant && p.variantLabel && <span className={chipCls}>{p.variantLabel}</span>}
+              <span className="min-w-0 break-words">{p.name}</span>
+              <CopyButton value={`${p.name} ${fmt(p.price)}`} label="Copy name & price" />
+              {!p.isActive && (
+                <span className="shrink-0 inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-surface-sunken text-muted border border-cream-border">Inactive</span>
+              )}
+            </div>
+          </div>
+        </div>
+        <div className="flex items-center justify-between gap-3 mt-2.5 pt-2.5 border-t border-cream-border">
+          <span className="text-xs text-faint min-w-0 truncate">
+            {[
+              hasValas ? (countries.find((c) => c.id === p.countryId)?.currency || "—") + (p.valas ? ` ${fmt(p.valas)}` : "") : "",
+              p.gram ? `${fmt(p.gram)} GR` : "",
+            ].filter(Boolean).join(" · ")}
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-sm font-semibold text-foreground tabular-nums whitespace-nowrap">Rp {fmt(p.price)}</span>
+            <ToggleSwitch
+              checked={p.isActive}
+              onChange={(next) => handleToggleActive(p, next)}
+              label={`Toggle ${p.name} active`}
+            />
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   const errorMsg = fetchState.error || metaError
+
+  // "All N on this page are selected" → offer every matching product. Only when there are
+  // more matching products than the page shows, or there is nothing more to offer.
+  const pageTickedCount = pageProductIds(listItems).length
+  const selectionBanner = selectAllMatching ? (
+    <div className="rounded-lg border border-cream-border bg-surface-muted px-4 py-2 text-xs text-muted-strong">
+      All {productCount} matching products are selected.{" "}
+      <button type="button" onClick={clearSelection} className="text-brand font-semibold underline">Clear selection</button>
+    </div>
+  ) : pageState === "checked" && productCount > data.length ? (
+    <div className="rounded-lg border border-cream-border bg-surface-muted px-4 py-2 text-xs text-muted-strong">
+      All {pageTickedCount} on this page are selected.{" "}
+      <button type="button" onClick={() => setSelectAllMatching(true)} className="text-brand font-semibold underline">
+        Select all {productCount} matching products
+      </button>
+    </div>
+  ) : null
 
   return (
     <div className="flex flex-col gap-6">
       {errorMsg && (
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{errorMsg}</div>
+      )}
+      {bulkNotice && (
+        <div className="rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700 flex items-start gap-3">
+          <span className="flex-1">{bulkNotice}</span>
+          <button type="button" onClick={() => setBulkNotice("")} className="shrink-0 underline hover:no-underline">Dismiss</button>
+        </div>
       )}
 
       {/* Desktop table — server-side paginated */}
@@ -609,9 +924,11 @@ export default function ProductsPageClient() {
           {stores.map((s) => <option key={s} value={s} />)}
         </datalist>
         <DataGrid
-          data={data}
-          columns={columns}
+          data={listItems}
+          columns={gridColumns}
           getRowId={(row) => String(row.id)}
+          canExpandRow={(row) => Boolean(row.family)}
+          renderExpandedRow={renderVariants}
           searchPlaceholder="Search name, store, country…"
           fullWidthSearch
           tightToolbar
@@ -619,15 +936,21 @@ export default function ProductsPageClient() {
           toolbarExtraAfterColumns
           hideRowCount
           belowToolbar={
-            addOpen ? (
-              <AddProductForm
-                countries={countries}
-                stores={stores}
-                onAdded={reloadAll}
-                onCancel={() => setAddOpen(false)}
-                seed={seedProduct}
-                onConsumeSeed={consumeSeed}
-              />
+            addOpen || selectionBanner ? (
+              <div className="flex flex-col gap-3">
+                {addOpen && (
+                  <AddProductForm
+                    countries={countries}
+                    stores={stores}
+                    families={families}
+                    onAdded={reloadAll}
+                    onCancel={() => setAddOpen(false)}
+                    seed={seedProduct}
+                    onConsumeSeed={consumeSeed}
+                  />
+                )}
+                {selectionBanner}
+              </div>
             ) : undefined
           }
           toolbarExtra={
@@ -657,7 +980,12 @@ export default function ProductsPageClient() {
             createdAt: false,
             updatedAt: false,
           }}
-          rowClassName={(row) => (row.isActive ? "" : "opacity-60")}
+          rowClassName={(row) => {
+            const ticked = row.family
+              ? familyCheckState(effectiveSelected, row.family.memberIds) === "checked"
+              : effectiveSelected.has(row.id)
+            return `${row.isActive ? "" : "opacity-60"} ${ticked ? "bg-brand-light/20" : ""}`
+          }}
           serverSide={{
             rowCount: totalCount,
             loading: fetchState.loading,
@@ -707,49 +1035,73 @@ export default function ProductsPageClient() {
             )}
           </button>
         </div>
-        {data.length === 0 && (
+        {listItems.length === 0 && (
           <div className="rounded-xl border border-cream-border bg-white p-8 text-center text-sm text-faint">{fetchState.loading ? "Loading…" : "No products"}</div>
         )}
-        {data.map((p) => {
-          // Not isAbroad(p): that gates the desktop-table's overseas-only columns
-          // (profit %, operational/packing fee). This is broader — any product with a
-          // country has a real currency + valas to show, which is also true of both Rate
-          // methods and valas-mode Tier/Flat Fee, not just Profit Margin.
-          const hasValas = p.countryId != null
+        {selectionBanner}
+        {listItems.map((item) => {
+          const fam = item.family
+          if (!fam) return renderMobileProduct(item, false)
+          const open = expandedFamilies.has(fam.id)
+          const range = priceRange(fam)
+          const hiddenNote = hiddenVariantsNote(fam, effectiveSelected)
+          const state = familyCheckState(effectiveSelected, fam.memberIds)
           return (
-            <div
-              key={p.id}
-              onClick={() => setEditingProduct(p)}
-              className={`rounded-xl border border-cream-border bg-white p-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] cursor-pointer active:bg-cream transition-colors ${p.isActive ? "" : "opacity-60"}`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="font-semibold text-foreground text-sm uppercase">{p.store || "—"}</div>
-                  <div className="text-sm text-foreground flex items-start gap-1 mt-2">
-                    <span className="min-w-0 break-words">{p.name}</span>
-                    <CopyButton value={`${p.name} ${fmt(p.price)}`} label="Copy name & price" />
-                    {!p.isActive && (
-                      <span className="shrink-0 inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-surface-sunken text-muted border border-cream-border">Inactive</span>
-                    )}
+            <div key={`fam-${fam.id}`} className="flex flex-col gap-2">
+              <div
+                className={`rounded-xl border border-cream-border bg-white p-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] ${state === "checked" ? "bg-brand-light/20" : ""} ${item.isActive ? "" : "opacity-60"}`}
+              >
+                <div className="flex items-start gap-3">
+                  <div className="pt-0.5 shrink-0 p-1 -m-1">
+                    <SelectBox
+                      state={state}
+                      onChange={() => changeSelection((sel) => toggleFamily(sel, fam.memberIds))}
+                      label={`Select every variant of ${fam.name}`}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    aria-expanded={open}
+                    onClick={() => toggleFamilyOpen(fam.id)}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <div className="font-semibold text-foreground text-sm uppercase">{fam.store || "—"}</div>
+                    <div className="text-sm text-foreground mt-2 break-words">{fam.name}</div>
+                    <div className="text-xs text-faint mt-1">{fam.variantCount} variants</div>
+                  </button>
+                  <div className="shrink-0 flex flex-col items-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setFamilySheet(fam)}
+                      aria-label={`More actions for ${fam.name}`}
+                      className="inline-flex items-center justify-center h-8 px-3 text-sm font-medium rounded-lg border border-cream-border bg-white text-muted-strong active:border-brand active:text-brand"
+                    >
+                      ⋯
+                    </button>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => toggleFamilyOpen(fam.id)}
+                  className="w-full flex items-center justify-between gap-3 mt-2.5 pt-2.5 border-t border-cream-border"
+                >
+                  <span className="text-xs text-faint">{open ? "Hide variants" : "Show variants"}</span>
+                  <span className="flex items-center gap-2">
+                    <span className="text-sm font-semibold text-foreground tabular-nums whitespace-nowrap">
+                      Rp {range ? `${fmt(range[0])} – ${fmt(range[1])}` : fmt(fam.minPrice)}
+                    </span>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`text-faint transition-transform ${open ? "rotate-180" : ""}`}>
+                      <path d="m6 9 6 6 6-6" />
+                    </svg>
+                  </span>
+                </button>
               </div>
-              <div className="flex items-center justify-between gap-3 mt-2.5 pt-2.5 border-t border-cream-border">
-                <span className="text-xs text-faint min-w-0 truncate">
-                  {[
-                    hasValas ? (countries.find((c) => c.id === p.countryId)?.currency || "—") + (p.valas ? ` ${fmt(p.valas)}` : "") : "",
-                    p.gram ? `${fmt(p.gram)} GR` : "",
-                  ].filter(Boolean).join(" · ")}
-                </span>
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className="text-sm font-semibold text-foreground tabular-nums whitespace-nowrap">Rp {fmt(p.price)}</span>
-                  <ToggleSwitch
-                    checked={p.isActive}
-                    onChange={(next) => handleToggleActive(p, next)}
-                    label={`Toggle ${p.name} active`}
-                  />
+              {open && (
+                <div className="flex flex-col gap-2 pl-4 border-l-2 border-cream-border ml-2">
+                  {fam.rows.map((r, idx) => renderMobileProduct(r, true, idx))}
+                  {hiddenNote && <div className="text-xs text-faint italic px-1">{hiddenNote}</div>}
                 </div>
-              </div>
+              )}
             </div>
           )
         })}
@@ -762,18 +1114,123 @@ export default function ProductsPageClient() {
         )}
       </div>
 
-      {/* Mobile row action sheet */}
+      {/* Mobile row action sheet — and, on a desktop, a family variant's row click. */}
       {editingProduct && (
         <EditProductModal
           row={editingProduct}
           countries={countries}
           stores={stores}
+          familyName={editingProduct.familyId != null ? families[editingProduct.familyId]?.name ?? null : null}
+          onFamilyChanged={() => refreshRef.current()}
           onSave={() => { refreshRef.current(); setEditingProduct(null) }}
           onCancel={() => setEditingProduct(null)}
           onDelete={() => { const r = editingProduct; setEditingProduct(null); handleMobileDelete(r) }}
           onDuplicate={() => { const r = editingProduct; setEditingProduct(null); handleDuplicate(r) }}
         />
       )}
+
+      {barCount > 0 && (
+        <SelectionActionBar
+          reserveFab
+          count={barCount}
+          onClear={clearSelection}
+          actions={[
+            {
+              label: "Link as variants",
+              color: "brand",
+              onClick: openLinkDialog,
+              // "All matching" can run to thousands, and a family is a handful of variants
+              // picked by hand.
+              disabled: selectAllMatching || selectedIds.size < 2,
+              icon: (
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                  <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                </svg>
+              ),
+            },
+            {
+              label: "Reprice",
+              color: "blue",
+              onClick: () => openBulk({ action: "reprice", target: selectionTarget() }),
+              icon: (
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" /><path d="M21 3v5h-5" />
+                </svg>
+              ),
+            },
+            {
+              label: "Set store price",
+              color: "green",
+              onClick: () => openBulk({ action: "set_valas", target: selectionTarget() }),
+              icon: (
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" /><circle cx="7" cy="7" r="1.5" />
+                </svg>
+              ),
+            },
+          ]}
+        />
+      )}
+
+      {linkDialog && (
+        <LinkVariantsDialog
+          products={linkDialog.products}
+          families={families}
+          keptCount={linkDialog.keptCount}
+          onClose={() => setLinkDialog(null)}
+          onLinked={() => { setLinkDialog(null); clearSelection(); refreshRef.current() }}
+        />
+      )}
+
+      {bulkRequest && (
+        <BulkPriceDialog
+          action={bulkRequest.action}
+          target={bulkRequest.target}
+          currentValas={bulkKnown?.valas ?? null}
+          knownCurrency={bulkKnown?.currency ?? null}
+          onClose={() => setBulkRequest(null)}
+          onApplied={(result) => {
+            setBulkRequest(null)
+            clearSelection()
+            refreshRef.current()
+            setBulkNotice(savedMessage(result.totals))
+          }}
+        />
+      )}
+
+      {familyEdit && (
+        <FamilyEditDialog
+          family={familyEdit.family}
+          stores={stores}
+          focus={familyEdit.focus}
+          onClose={() => setFamilyEdit(null)}
+          onSaved={() => { setFamilyEdit(null); reloadAll() }}
+        />
+      )}
+
+      {familySheet && (() => {
+        const fam = familySheet
+        const target = bulkTarget({ familyId: fam.id, selectAllMatching: false, filters: {}, selected: new Set() })
+        const ic = (d: string) => (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>
+        )
+        return (
+          <MobileActionSheet
+            open
+            onClose={() => setFamilySheet(null)}
+            title={fam.name}
+            subtitle={`${fam.variantCount} variants`}
+            actions={[
+              { label: "Reprice", icon: ic("M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5"), onClick: () => openBulk({ action: "reprice", target }) },
+              { label: "Set store price", icon: ic("M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"), onClick: () => openBulk({ action: "set_valas", target }) },
+              { label: "Rename family", icon: ic("M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"), onClick: () => setFamilyEdit({ family: fam, focus: "name" }) },
+              { label: "Change store", icon: ic("M3 9l1-5h16l1 5M5 9v11h14V9"), onClick: () => setFamilyEdit({ family: fam, focus: "store" }) },
+              { label: "Unlink all variants", destructive: true, icon: ic("M18 6 6 18M6 6l12 12"), onClick: () => { void unlinkFamilyMobile(fam) } },
+            ]}
+          />
+        )
+      })()}
 
       {/* Mobile filter sheet */}
       {filterOpen && (
@@ -851,6 +1308,7 @@ export default function ProductsPageClient() {
             <AddProductForm
               countries={countries}
               stores={stores}
+              families={families}
               onAdded={() => { setMobileAddOpen(false); reloadAll(); window.scrollTo({ top: 0, behavior: "smooth" }) }}
               onCancel={() => setMobileAddOpen(false)}
               seed={seedProduct}
@@ -872,6 +1330,7 @@ function AddProductForm({
   onCancel,
   seed,
   onConsumeSeed,
+  families,
 }: {
   countries: CountryRow[]
   stores: string[]
@@ -879,8 +1338,17 @@ function AddProductForm({
   onCancel?: () => void
   seed?: ProductRow | null
   onConsumeSeed?: () => void
+  /** The page's families, to name the one a duplicated variant joins. */
+  families?: Record<number, FamilyMeta>
 }) {
   const [type, setType] = useState<PricingMethod>("overseas")
+  // Duplicating a family member: the copy joins that family (on by default) with its own
+  // label. Null for any other add. Read through a ref so a refetch can't re-fire the seed effect.
+  const [joinFamily, setJoinFamily] = useState<{ variantOf: number; name: string; store: string } | null>(null)
+  const [joinOn, setJoinOn] = useState(true)
+  const [variantLabel, setVariantLabel] = useState("")
+  const familiesRef = useRef(families)
+  familiesRef.current = families
   const [name, setName] = useState("")
   // Opens on the store last saved here: a run of products from one shop should
   // not mean retyping the shop each time. A duplicate's store still wins, since
@@ -1011,6 +1479,13 @@ function AddProductForm({
     setType(seed.pricingMethod)
     setName(seed.name)
     setStore(seed.store ?? "")
+    const fam = seed.familyId != null ? familiesRef.current?.[seed.familyId] : undefined
+    setJoinFamily(seed.familyId != null
+      ? { variantOf: seed.id, name: fam?.name ?? "its family", store: fam?.store ?? seed.store ?? "" }
+      : null)
+    setJoinOn(true)
+    // Pre-filled as-is, like the name: the copy is a different variant, so it is edited.
+    setVariantLabel(seed.variantLabel ?? "")
     setGram(String(seed.gram ?? 0))
     // Every method copies the country and the valas — a country is legal on all four, and it is
     // what puts the two fee methods in valas mode.
@@ -1335,6 +1810,16 @@ function AddProductForm({
         body.profitFixed = Number(profitFixed) || 0
       }
 
+      if (joinFamily && joinOn) {
+        // Variants share one store; the server would accept a copy moved to another one, and
+        // the family would then hold two stores.
+        if (store.trim() !== joinFamily.store.trim()) {
+          throw new Error(`A variant of "${joinFamily.name}" stays in ${joinFamily.store || "its store"}. Untick "Add to ${joinFamily.name}" to add it on its own.`)
+        }
+        body.variantOf = joinFamily.variantOf
+        body.variantLabel = variantLabel.trim() || null
+      }
+
       const res = await fetch("/api/sheets/products", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1343,6 +1828,8 @@ function AddProductForm({
       const json = await res.json()
       if (!res.ok) throw new Error(json.error ?? "Failed to add")
 
+      setJoinFamily(null)
+      setVariantLabel("")
       setName("")
       // The store stays for the next product, and is what the next form opens on.
       rememberStore(store)
@@ -1672,6 +2159,28 @@ function AddProductForm({
           })}
         </div>
       </div>
+
+      {joinFamily && (
+        <div className="flex flex-wrap items-end gap-x-4 gap-y-2 rounded-lg border border-cream-border bg-surface-muted px-3 py-2.5">
+          <label className="flex items-center gap-2 h-[38px] text-sm text-foreground cursor-pointer">
+            <input
+              type="checkbox"
+              checked={joinOn}
+              onChange={(e) => setJoinOn(e.target.checked)}
+              disabled={adding}
+              className="rounded border-cream-border text-brand focus:ring-brand/30 cursor-pointer"
+            />
+            Add to {joinFamily.name}
+          </label>
+          {joinOn && (
+            <div className="w-48">
+              <Field label="Variant label">
+                <input value={variantLabel} onChange={(e) => setVariantLabel(e.target.value)} placeholder="e.g. Navy" disabled={adding} className={`w-full ${formInputCls}`} />
+              </Field>
+            </div>
+          )}
+        </div>
+      )}
 
       {rupiahCostForm ? (
         // All four header fields share ONE 6-column grid rather than two grids of
@@ -2258,17 +2767,22 @@ function EditableStoreCell({ row, listId, onSave }: {
 
   if (!editing) {
     return (
-      <button
-        type="button"
-        onClick={() => { setDraft(row.store ?? ""); setEditing(true) }}
-        title={error ?? "Click to edit"}
-        disabled={saving}
-        className={`w-full text-left rounded px-2 py-0.5 -mx-2 whitespace-nowrap transition-colors hover:bg-cream disabled:opacity-50 ${
-          error ? "text-red-700" : row.store ? "text-foreground" : "text-faint"
-        }`}
-      >
-        {saving ? "Saving…" : <span className="uppercase">{row.store || "—"}</span>}
-      </button>
+      <>
+        <button
+          type="button"
+          onClick={() => { setDraft(row.store ?? ""); setEditing(true) }}
+          title={error ?? "Click to edit"}
+          disabled={saving}
+          className={`w-full text-left rounded px-2 py-0.5 -mx-2 whitespace-nowrap transition-colors hover:bg-cream disabled:opacity-50 ${
+            error ? "text-red-700" : row.store ? "text-foreground" : "text-faint"
+          }`}
+        >
+          {saving ? "Saving…" : <span className="uppercase">{row.store || "—"}</span>}
+        </button>
+        {/* Spelled out, not only in the tooltip: a refusal (a duplicate name, or a family
+            member's store moving on its own) says what to do instead. */}
+        {error && <span className="block mt-0.5 text-[10px] leading-tight text-red-600 whitespace-normal">{error}</span>}
+      </>
     )
   }
 
@@ -2376,6 +2890,8 @@ function EditProductModal({
   onCancel,
   onDelete,
   onDuplicate,
+  familyName,
+  onFamilyChanged,
 }: {
   row: ProductRow
   countries: CountryRow[]
@@ -2384,6 +2900,10 @@ function EditProductModal({
   onCancel: () => void
   onDelete?: () => void
   onDuplicate?: () => void
+  /** The family `row.familyId` names, when the caller knows it. */
+  familyName?: string | null
+  /** After Unlink here: the list should refetch, while the modal stays open. */
+  onFamilyChanged?: () => void
 }) {
   const productDefaults = useProductDefaults()
   const { tiers: kursTiers } = useKursTiers()
@@ -2408,6 +2928,30 @@ function EditProductModal({
   })
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  // A family member: its family (read-only, with Unlink) and its own label (saved on Save).
+  const [unlinked, setUnlinked] = useState(false)
+  const [unlinking, setUnlinking] = useState(false)
+  const inFamily = row.familyId != null && !unlinked
+  const [variantLabel, setVariantLabel] = useState(row.variantLabel ?? "")
+
+  async function handleUnlink() {
+    setUnlinking(true)
+    setSaveError(null)
+    try {
+      const res = await fetch(`/api/sheets/products/${row.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ unlinkFamily: true }),
+      })
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? "Failed to unlink")
+      setUnlinked(true)
+      onFamilyChanged?.()
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "Failed to unlink")
+    } finally {
+      setUnlinking(false)
+    }
+  }
 
   const draftCountry = countries.find((c) => c.id === draft.countryId)
   const draftAbroad = draft.method === "overseas"
@@ -2418,7 +2962,6 @@ function EditProductModal({
   const draftFlatFee = draft.method === "flat_fee"
   // Same country-driven split Tier Fee has: with one, cost is landed cost and derived.
   const draftFlatFeeValas = draftFlatFee && draft.countryId != null
-  const draftFlatFeeRupiah = draftFlatFee && draft.countryId == null
   // Tier Fee's mode is whether it has a country — that IS the stored discriminator,
   // so the modal needs no extra toggle: clearing the Country field switches to rupiah.
   const draftTierFeeValas = draft.method === "tier_fee" && draft.countryId != null
@@ -2582,41 +3125,30 @@ function EditProductModal({
     setSaving(true)
     setSaveError(null)
     try {
-      const body: Record<string, unknown> = {
-        name: draft.name.trim(),
-        store: draft.store.trim(),
-        price: editCalc.price,
-        gram: Number(draft.gram) || 0,
-        pricingMethod: draft.method,
-        countryId: draft.countryId,
-        // Keyed on the country's presence, not on the method: that is what decides
-        // whether the row is priced in foreign currency at all, for every method.
-        valas: draft.countryId != null ? Number(draft.valas) || 0 : 0,
-        kurs: draftKurs
-          ? tierKursCostRate
-          : draft.countryId != null ? (draftCountry?.kurs ?? row.kurs) : 0,
-        // Freight is booked by the three methods whose cost is landed cost — overseas,
-        // Tier Kurs, and Flat Fee with a country. Valas-mode Tier Fee has no weight term:
-        // its cost is the converted goods alone.
-        // Every foreign-currency method books freight into cost now, so all of them
-        // snapshot the rate. Only the two rupiah modes have no weight term.
-        cargoPerKg: draft.countryId != null ? (draftCountry?.cargoPerKg ?? row.cargoPerKg) : 0,
-        profitPct: draftAbroad ? Number(draft.profitPct) || 0 : 0,
-        operationalFee: draftAbroad ? Number(draft.opFee) || 0 : 5000,
-        flatFeeMode: draft.flatFeeMode,
-        // Tier Kurs recovers a packing charge in its price too, so it stores its own.
-        packingFee: draftAbroad || draftKurs ? Number(draft.packFee) || 0 : 5000,
-        // Not sent for valas-mode Flat Fee: the server derives that cost from valas, the
-        // rate and the freight, and ignores anything here. Rupiah-mode Target Price types
-        // its own cost, so it joins the two rupiah fee modes.
-        cost: draftTierFeeRupiah || draftFlatFeeRupiah || (draftTargetPrice && draft.countryId == null)
-          ? Number(draft.cost) || 0
-          : 0,
-        // Sent for both Tier Fee modes — rupiah has always typed it, valas mode is now
-        // editable too (see the Fee (IDR) field above). Not sent for flat_fee: the
-        // server resolves that fee from Settings and ignores this.
-        profitFixed: draftTierFeeRupiah || draftTierFeeValas ? Number(draft.profitFixed) || 0 : 0,
-      }
+      // Built in one place so the bulk Reprice saves exactly what this Save does — see
+      // lib/product-save-body.ts for the per-field rules.
+      const body = buildProductSaveBody(
+        {
+          name: draft.name,
+          store: draft.store,
+          method: draft.method,
+          countryId: draft.countryId,
+          valas: Number(draft.valas) || 0,
+          gram: Number(draft.gram) || 0,
+          profitPct: Number(draft.profitPct) || 0,
+          opFee: Number(draft.opFee) || 0,
+          packFee: Number(draft.packFee) || 0,
+          flatFeeMode: draft.flatFeeMode,
+          cost: Number(draft.cost) || 0,
+          profitFixed: Number(draft.profitFixed) || 0,
+          price: Number(draft.price) || 0,
+        },
+        {
+          row,
+          country: draftCountry ?? null,
+          profitMarginRoundTo: productDefaults?.profitMarginRoundTo ?? DEFAULT_PRODUCT_DEFAULTS.profitMarginRoundTo,
+        },
+      )
 
       const res = await fetch(`/api/sheets/products/${row.id}`, {
         method: "PUT",
@@ -2624,9 +3156,23 @@ function EditProductModal({
         body: JSON.stringify(body),
       })
       const json = await res.json()
+      // A family member's store change comes back 409 with the family named; it lands in the
+      // error line by the buttons like any other refusal.
       if (!res.ok) throw new Error(json.error ?? "Failed")
 
+      // The label is its own PATCH: the full-row PUT doesn't carry family fields.
+      const nextLabel = variantLabel.trim()
+      if (inFamily && nextLabel !== (row.variantLabel ?? "")) {
+        const lr = await fetch(`/api/sheets/products/${row.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ variantLabel: nextLabel || null }),
+        })
+        if (!lr.ok) throw new Error((await lr.json().catch(() => ({}))).error ?? "Failed to save the variant label")
+      }
+
       onSave({
+        ...(inFamily ? { variantLabel: nextLabel || null } : unlinked ? { familyId: null, variantLabel: null } : {}),
         name: draft.name.trim(),
         store: draft.store.trim(),
         price: editCalc.price,
@@ -2717,6 +3263,30 @@ function EditProductModal({
             </Field>
           </div>
         </div>
+
+        {inFamily && (
+          <div className="grid gap-4 md:grid-cols-2 md:gap-3">
+            {/* A div, not Field: Field is a <label>, and a click anywhere on a label
+                activates the first control in it, which here is Unlink. */}
+            <div className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-muted">Family</span>
+              <div className={`${formInputCls} bg-surface-muted text-muted-strong flex items-center justify-between gap-2`}>
+                <span className="truncate" title={familyName ?? undefined}>{familyName ?? "—"}</span>
+                <button
+                  type="button"
+                  onClick={handleUnlink}
+                  disabled={saving || unlinking}
+                  className="shrink-0 text-xs font-medium text-brand hover:underline disabled:opacity-50"
+                >
+                  {unlinking ? "Unlinking…" : "Unlink"}
+                </button>
+              </div>
+            </div>
+            <Field label="Variant label">
+              <input value={variantLabel} onChange={(e) => setVariantLabel(e.target.value)} disabled={saving} placeholder="e.g. Navy" className={formInputCls} />
+            </Field>
+          </div>
+        )}
 
         {/* Explicit method picker. Before Tier Kurs the method was implied by
             whether a country was set, which cannot distinguish overseas from
