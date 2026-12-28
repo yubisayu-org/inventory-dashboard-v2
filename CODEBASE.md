@@ -388,6 +388,41 @@ Rules:
 - Public roles (`invoice_reader`, `catalogue_public`) have column-level
   grants, so the new columns stay invisible to them.
 
+**Main member and auto-linking** (no migration):
+
+- A family's **main** member is the plain product, meaning "colour decided
+  later" (`familyMainSql`, `lib/db/family-main.ts`):
+  1. the only member named like the family (case and outer spaces ignored),
+     whatever its label;
+  2. else the only member with a NULL/blank label whose name is not
+     `<family><separator><rest>` (that is a colour saved without a label);
+  3. else none.
+  Members are listed main first.
+- When a family has a main among the page's rows, the family row *is* that
+  product: its price and figures, its edit modal on click, its Active / Copy /
+  Duplicate; the expansion lists the other members. Price and figure sorts
+  place the family by the main's value; id / created / updated / name / store
+  sorts keep MIN / MAX over the members.
+- **Duplicate as variant** (staff, List Order, `duplicateProductAsVariant`) and
+  owner add-variant (Order Requests, `addProductToFamilyOf`) call
+  `ensureFamilyFor(source, newName)` (`lib/db/product-families.ts`): a source
+  without a family joins its plain parent `P`'s when it is `P - something` and
+  `P` exists in the store. `P` is passed over as a brand when it is named like
+  the store or has more than 8 `P<sep>…` products. With no parent, a source and
+  new name sharing a `X<sep>` prefix make family `X` (source labelled, no main),
+  unless `X` is the store's name; otherwise the family is named after the source,
+  which is its main. The new product joins it.
+  Its label is never blank: typed → derived from the name
+  (`lib/family-labels.ts`, separators `- – — / | :`) → full name. Owner
+  add-variant links only within the same store.
+- **Find variants** (owner, Products page): `matchVariantGroups`
+  (`lib/variant-matcher.ts`) proposes `X` + `X<sep>rest` groups per store;
+  `GET/POST /api/sheets/product-families/suggestions` lists and applies them.
+  Apply re-derives every group from the database (client sends only ids), one
+  savepoint per group, ≤ 200 groups per POST; the dialog sends 50 at a time.
+  Doubtful groups (`groupRisk`: parent named like the store, more than 8
+  children, a separator with no spaces) start unticked and are listed last.
+
 ---
 
 ## Environment Variables

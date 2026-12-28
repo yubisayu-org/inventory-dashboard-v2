@@ -64,6 +64,139 @@ test("page holds the whole family and its meta", async () => {
   assert.deepEqual(r.rows.map((x) => x.variantLabel), ["Blue L", "Blue M", "Blue S", "Yellow L", "Yellow M", "Yellow S"])
 })
 
+test("mainId names the only blank-labelled member, over all members", async () => {
+  const mk = async (name: string, labels: (string | null)[]) => {
+    const [f] = await sql<{ id: number }[]>`
+      INSERT INTO product_families (name, store) VALUES (${`${TAG} ${name}`}, ${`${STORE}-main`}) RETURNING id`
+    const ids: number[] = []
+    for (const [i, label] of labels.entries()) {
+      const [p] = await sql<{ id: number }[]>`
+        INSERT INTO products (name, store, price, family_id, variant_label)
+        VALUES (${`${TAG} ${name} ${i}`}, ${`${STORE}-main`}, 1, ${f.id}, ${label}) RETURNING id`
+      ids.push(p.id)
+    }
+    return { id: f.id, ids }
+  }
+  try {
+    const one = await mk("onemain", ["Red", "  ", "Blue"])
+    const two = await mk("twomain", [null, "", "Blue"])
+    const none = await mk("nomain", ["Red", "Blue"])
+    const r = await getProductsPaginated({ page: 1, pageSize: 25, store: `${STORE}-main` })
+    assert.equal(r.families[one.id].mainId, one.ids[1])
+    assert.equal(r.families[two.id].mainId, null)
+    assert.equal(r.families[none.id].mainId, null)
+    // Still named when the search hides it.
+    const s = await getProductsPaginated({ page: 1, pageSize: 25, store: `${STORE}-main`, search: "onemain 0" })
+    assert.equal(s.families[one.id].mainId, one.ids[1])
+  } finally {
+    await sql`DELETE FROM products WHERE store = ${`${STORE}-main`}`
+    await sql`DELETE FROM product_families WHERE store = ${`${STORE}-main`}`
+  }
+})
+
+test("main is the member named like the family, else the one blank-labelled plain product", async () => {
+  const store = `${STORE}-head`
+  const family = async (name: string) => (await sql<{ id: number }[]>`
+    INSERT INTO product_families (name, store) VALUES (${`${TAG} ${name}`}, ${store}) RETURNING id`)[0].id
+  const mk = async (name: string, price: number, fam: number | null, label: string | null) => (await sql<{ id: number }[]>`
+    INSERT INTO products (name, store, price, family_id, variant_label)
+    VALUES (${`${TAG} ${name}`}, ${store}, ${price}, ${fam}, ${label}) RETURNING id`)[0].id
+  try {
+    // Linked by the old dialog: the plain product has its full name as label, a colour has none.
+    const x = await family("X")
+    await mk("X - Ivory", 100, x, null)
+    const plain = await mk("x ", 500, x, "10103 X")
+    await mk("X - Brown", 200, x, "Brown")
+    // A renamed family.
+    const moon = await family("Moon Bag")
+    const tote = await mk("Tote", 700, moon, null)
+    await mk("Tote - Red", 800, moon, "Red")
+    // Colours only, none of them labelled: no main.
+    const y = await family("Y")
+    await mk("Y - Ivory", 900, y, null)
+    await mk("Y:Brown", 950, y, "Brown")
+    const z = await family("Z")
+    await mk("Z - Ivory", 40, z, null)
+    await mk("Z \u2013 Brown", 50, z, null)
+    await mk("middle", 300, null, null)
+
+    const r = await getProductsPaginated({ page: 1, pageSize: 25, store, sortKey: "price", sortDir: "asc" })
+    assert.equal(r.families[x].mainId, plain)
+    assert.equal(r.families[x].memberIds[0], plain)
+    assert.equal(r.rows.filter((p) => p.familyId === x)[0].id, plain)
+    assert.equal(r.families[moon].mainId, tote)
+    assert.equal(r.families[y].mainId, null)
+    assert.equal(r.families[z].mainId, null)
+    // Z by its lowest (40), middle 300, X by its main (500, not 100), Moon Bag 700, Y by lowest.
+    const names = [...new Set(r.rows.map((p) => (p.familyId ? r.families[p.familyId].name : p.name)))]
+    assert.deepEqual(names, ["Z", "middle", "X", "Moon Bag", "Y"].map((n) => `${TAG} ${n}`))
+  } finally {
+    await sql`DELETE FROM products WHERE store = ${store}`
+    await sql`DELETE FROM product_families WHERE store = ${store}`
+  }
+})
+
+test("a family with a main product sorts where the main's figure puts it", async () => {
+  const store = `${STORE}-sort`
+  const mk = async (name: string, price: number, family: number | null, label: string | null) => {
+    await sql`
+      INSERT INTO products (name, store, price, family_id, variant_label)
+      VALUES (${`${TAG} ${name}`}, ${store}, ${price}, ${family}, ${label})`
+  }
+  const family = async (name: string) => (await sql<{ id: number }[]>`
+    INSERT INTO product_families (name, store) VALUES (${`${TAG} ${name}`}, ${store}) RETURNING id`)[0].id
+  const names = async (sortDir: "asc" | "desc", search?: string, sortKey = "price") => {
+    const r = await getProductsPaginated({ page: 1, pageSize: 25, store, sortKey, sortDir, search })
+    return [...new Set(r.rows.map((x) => (x.familyId ? r.families[x.familyId].name : x.name)))]
+  }
+  try {
+    const moon = await family("moon")
+    await mk("moon plain", 500, moon, null)
+    await mk("moon colour", 100, moon, "Red")
+    await mk("middle", 300, null, null)
+    assert.deepEqual(await names("asc"), [`${TAG} middle`, `${TAG} moon`])
+    assert.deepEqual(await names("desc"), [`${TAG} moon`, `${TAG} middle`])
+    // Name is the family's own on screen, so the usual lowest member places it.
+    assert.deepEqual(await names("asc", undefined, "name"), [`${TAG} middle`, `${TAG} moon`])
+    assert.deepEqual(await names("desc", undefined, "name"), [`${TAG} moon`, `${TAG} middle`])
+    // Main hidden by the filter: the matched colour places it, as before.
+    await sql`UPDATE products SET gram = 1 WHERE store = ${store} AND name <> ${`${TAG} moon plain`}`
+    const hidden = await getProductsPaginated({ page: 1, pageSize: 25, store, gram: "filled", sortKey: "price", sortDir: "asc" })
+    assert.deepEqual(hidden.rows.map((x) => x.price), [100, 300])
+    // Two blank labels are no main: the family keeps its lowest price.
+    const two = await family("two")
+    await mk("two a", 900, two, null)
+    await mk("two b", 50, two, "")
+    assert.deepEqual(await names("asc"), [`${TAG} two`, `${TAG} middle`, `${TAG} moon`])
+  } finally {
+    await sql`DELETE FROM products WHERE store = ${store}`
+    await sql`DELETE FROM product_families WHERE store = ${store}`
+  }
+})
+
+test("a newly added colour still brings a family with an old main to the top", async () => {
+  const store = `${STORE}-new`
+  const mk = async (name: string, at: string, family: number | null, label: string | null) => {
+    await sql`
+      INSERT INTO products (name, store, price, family_id, variant_label, created_at, updated_at)
+      VALUES (${`${TAG} ${name}`}, ${store}, 1, ${family}, ${label}, ${at}, ${at})`
+  }
+  try {
+    const [f] = await sql<{ id: number }[]>`
+      INSERT INTO product_families (name, store) VALUES (${`${TAG} fresh`}, ${store}) RETURNING id`
+    await mk("fresh plain", "2020-01-01", f.id, null)
+    await mk("fresh between", "2025-01-01", null, null)
+    await mk("fresh colour", "2030-01-01", f.id, "Red")
+    for (const sortKey of ["id", "createdAt", "updatedAt"]) {
+      const r = await getProductsPaginated({ page: 1, pageSize: 1, store, sortKey, sortDir: "desc" })
+      assert.equal(r.families[f.id]?.id, f.id, sortKey)
+    }
+  } finally {
+    await sql`DELETE FROM products WHERE store = ${store}`
+    await sql`DELETE FROM product_families WHERE store = ${store}`
+  }
+})
+
 test("a search returns only the matching variants but the family's full member list", async () => {
   const r = await getProductsPaginated({ page: 1, pageSize: 25, store: STORE, search: "yellow" })
   assert.equal(r.rows.length, 3)
@@ -102,4 +235,11 @@ test("buildProductWhere numbers its params from $1", () => {
   assert.equal(params.length, 2)
   assert.match(where, /\$1/)
   assert.match(where, /\$2/)
+})
+
+test("a sort key that is only an object property falls back to the default", async () => {
+  const ids = async (sortKey?: string) =>
+    (await getProductsPaginated({ page: 1, pageSize: 25, store: STORE, sortKey })).rows.map((x) => x.id)
+  const byDefault = await ids()
+  for (const key of ["constructor", "toString", "__proto__"]) assert.deepEqual(await ids(key), byDefault, key)
 })

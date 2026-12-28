@@ -7,8 +7,12 @@ import type { ProductRow, FamilyMeta, ProductFilters } from "./db"
 import { parseProductFilters } from "./product-filters"
 import type { BulkTarget } from "./db/bulk-price"
 
-/** A family as the list carries it: its meta over ALL members, and the members that matched. */
-export type FamilyItem = FamilyMeta & { rows: ProductRow[] }
+/**
+ * A family as the list carries it: its meta over ALL members, and the members that matched.
+ * `main` is the plain product when it matched — the family row then stands for it, and
+ * `rows` holds only the other variants. Null when there is none or the search hid it.
+ */
+export type FamilyItem = FamilyMeta & { rows: ProductRow[]; main: ProductRow | null }
 
 /**
  * A grid row. A loose product is itself; a family is a synthesized product-shaped row with id
@@ -37,7 +41,7 @@ export function buildListItems(rows: ProductRow[], families: Record<number, Fami
       existing.rows.push(r)
       continue
     }
-    const family: FamilyItem = { ...meta, rows: [r] }
+    const family: FamilyItem = { ...meta, rows: [r], main: null }
     byFamily.set(meta.id, family)
     items.push({
       // The first matching variant's method, country, valas, gram and the rest — what the
@@ -51,16 +55,59 @@ export function buildListItems(rows: ProductRow[], families: Record<number, Fami
       family,
     })
   }
-  // Active while any variant is: a family is dimmed only when every one of them is off.
-  for (const item of items) {
-    if (item.family) item.isActive = item.family.rows.some((r) => r.isActive)
+  return items.map(finishFamily)
+}
+
+/**
+ * Once every row of a family is in: if the main product is among them, the family row
+ * becomes it (under the family's name), and it leaves the variants.
+ */
+function finishFamily(item: ListItem): ListItem {
+  const family = item.family
+  if (!family) return item
+  // Active while any member is: a family is dimmed only when every one of them is off.
+  const isActive = family.rows.some((r) => r.isActive)
+  const main = family.rows.find((r) => r.id === family.mainId)
+  if (!main) return { ...item, isActive }
+  return {
+    ...main,
+    id: item.id,
+    name: item.name,
+    store: item.store,
+    variantLabel: null,
+    isActive,
+    family: { ...family, main, rows: family.rows.filter((r) => r !== main) },
   }
-  return items
+}
+
+/** The members that matched the search, the main product included. */
+function matchedRows(family: FamilyItem): ProductRow[] {
+  return family.main ? [family.main, ...family.rows] : family.rows
+}
+
+/** Members listed under the family row: all of them, less a main product the row stands for. */
+export function otherVariantCount(family: FamilyItem): number {
+  return family.variantCount - (family.main ? 1 : 0)
+}
+
+/** The plain product is on the family row and is switched off. */
+export function mainIsInactive(family: FamilyItem): boolean {
+  return family.main != null && !family.main.isActive
+}
+
+/** The family is the plain product and nothing else: nothing to count or expand. */
+export function isMainOnly(family: FamilyItem): boolean {
+  return family.main != null && otherVariantCount(family) === 0
+}
+
+/** A count of a whole family, main included, as opposed to the row's "+N variants". */
+export function productCountText(n: number): string {
+  return `${n} product${n === 1 ? "" : "s"}`
 }
 
 /** Members of the family that the search / filter hid from the list. */
 export function hiddenVariantCount(family: FamilyItem): number {
-  return Math.max(0, family.variantCount - family.rows.length)
+  return Math.max(0, family.variantCount - matchedRows(family).length)
 }
 
 /** [min, max] when the variants' prices differ, null when they are all one price. */
@@ -123,14 +170,14 @@ export function effectiveSelection(opts: {
   items: ListItem[]
 }): Set<number> {
   if (!opts.selectAllMatching) return opts.selected
-  return new Set(opts.items.flatMap((i) => (i.family ? i.family.rows.map((r) => r.id) : [i.id])))
+  return new Set(opts.items.flatMap((i) => (i.family ? matchedRows(i.family).map((r) => r.id) : [i.id])))
 }
 
 /** The line under an expanded family whose search hid some members; null when none are. */
 export function hiddenVariantsNote(family: FamilyItem, shownSelected: Set<number>): string | null {
   const hidden = hiddenVariantCount(family)
   if (hidden === 0) return null
-  const shown = new Set(family.rows.map((r) => r.id))
+  const shown = new Set(matchedRows(family).map((r) => r.id))
   const ticked = family.memberIds.some((id) => !shown.has(id) && shownSelected.has(id))
   const n = `${hidden} variant${hidden === 1 ? "" : "s"} hidden by the search`
   return ticked ? `${n}, ticked with the family` : `${n}, not selected`
