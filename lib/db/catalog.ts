@@ -336,6 +336,12 @@ export async function getProductIdsMatching(
   return { ids: idRows.map((r) => Number(r.id)), total: Number(countRows[0]?.c ?? 0) }
 }
 
+/** The sortable columns whose figure a family row takes from its main product. */
+const FROM_MAIN_SORT_KEYS = new Set([
+  "price", "type", "countryName", "valas", "gram", "kurs", "tieredKurs", "cargoPerKg",
+  "profitPct", "operationalFee", "packingFee", "cost", "profitFixed",
+])
+
 /**
  * One page of products with server-side search/filter/sort. LIMIT/OFFSET keeps
  * this bounded even as the catalogue grows. Mirrors getDuplicateFormRowsPaginated.
@@ -375,9 +381,12 @@ export async function getProductsPaginated(opts: {
   // A group sorts by its lowest value going up and its highest going down, so a family sits
   // where its best-placed member would; MIN(p.id) breaks ties so paging stays stable.
   const agg = sortDir === "ASC" ? "MIN" : "MAX"
-  // A family with a main product shows that product's figures, so it sits by them instead —
-  // unless the filter hid the main.
-  const groupKey = `CASE WHEN bool_or(is_main) THEN MAX(sk) FILTER (WHERE is_main) ELSE ${agg}(sk) END`
+  // A family with a main product shows that product's figures, so on those columns it sits
+  // by them instead — unless the filter hid the main. ID and the dates stay MIN/MAX, so a
+  // newly added colour still brings its family to the top under newest-first.
+  const groupKey = FROM_MAIN_SORT_KEYS.has(opts.sortKey ?? "")
+    ? `CASE WHEN bool_or(is_main) THEN MAX(sk) FILTER (WHERE is_main) ELSE ${agg}(sk) END`
+    : `${agg}(sk)`
 
   // Matched products -> groups (a family, or a loose product on its own) -> one page of
   // groups -> every MATCHING product of those groups. The params are shared with the count.

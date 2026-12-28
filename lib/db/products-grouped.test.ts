@@ -114,8 +114,9 @@ test("a family with a main product sorts where the main's figure puts it", async
     await mk("middle", 300, null, null)
     assert.deepEqual(await names("asc"), [`${TAG} middle`, `${TAG} moon`])
     assert.deepEqual(await names("desc"), [`${TAG} moon`, `${TAG} middle`])
-    // The main's name places it too, not the alphabetically first member's.
+    // Name is the family's own on screen, so the usual lowest member places it.
     assert.deepEqual(await names("asc", undefined, "name"), [`${TAG} middle`, `${TAG} moon`])
+    assert.deepEqual(await names("desc", undefined, "name"), [`${TAG} moon`, `${TAG} middle`])
     // Main hidden by the filter: the matched colour places it, as before.
     await sql`UPDATE products SET gram = 1 WHERE store = ${store} AND name <> ${`${TAG} moon plain`}`
     const hidden = await getProductsPaginated({ page: 1, pageSize: 25, store, gram: "filled", sortKey: "price", sortDir: "asc" })
@@ -125,6 +126,29 @@ test("a family with a main product sorts where the main's figure puts it", async
     await mk("two a", 900, two, null)
     await mk("two b", 50, two, "")
     assert.deepEqual(await names("asc"), [`${TAG} two`, `${TAG} middle`, `${TAG} moon`])
+  } finally {
+    await sql`DELETE FROM products WHERE store = ${store}`
+    await sql`DELETE FROM product_families WHERE store = ${store}`
+  }
+})
+
+test("a newly added colour still brings a family with an old main to the top", async () => {
+  const store = `${STORE}-new`
+  const mk = async (name: string, at: string, family: number | null, label: string | null) => {
+    await sql`
+      INSERT INTO products (name, store, price, family_id, variant_label, created_at, updated_at)
+      VALUES (${`${TAG} ${name}`}, ${store}, 1, ${family}, ${label}, ${at}, ${at})`
+  }
+  try {
+    const [f] = await sql<{ id: number }[]>`
+      INSERT INTO product_families (name, store) VALUES (${`${TAG} fresh`}, ${store}) RETURNING id`
+    await mk("fresh plain", "2020-01-01", f.id, null)
+    await mk("fresh between", "2025-01-01", null, null)
+    await mk("fresh colour", "2030-01-01", f.id, "Red")
+    for (const sortKey of ["id", "createdAt", "updatedAt"]) {
+      const r = await getProductsPaginated({ page: 1, pageSize: 1, store, sortKey, sortDir: "desc" })
+      assert.equal(r.families[f.id]?.id, f.id, sortKey)
+    }
   } finally {
     await sql`DELETE FROM products WHERE store = ${store}`
     await sql`DELETE FROM product_families WHERE store = ${store}`
