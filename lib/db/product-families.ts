@@ -1,5 +1,8 @@
+import type postgres from "postgres"
+import sql from "../db-pool"
 import type { DBExecutor } from "./actor"
 import { labelFromName } from "../family-labels"
+import { matchVariantGroups, type MatchInput, type VariantGroup } from "../variant-matcher"
 
 export class FamilyError extends Error {}
 
@@ -183,4 +186,72 @@ export async function setVariantLabel(
   db: DBExecutor,
 ): Promise<void> {
   await db`UPDATE products SET variant_label = ${label?.trim() || null}, updated_at = NOW() WHERE id = ${productId}`
+}
+
+// ─── Find variants ─────────────────────────────────────────────────────────
+
+async function loadMatchInputs(db: DBExecutor): Promise<MatchInput[]> {
+  const rows = await db<{ id: number; name: string; store: string; family_id: number | null; variant_label: string | null }[]>`
+    SELECT id, name, store, family_id, variant_label FROM products`
+  return rows.map((r) => ({
+    id: r.id, name: r.name, store: r.store, familyId: r.family_id, variantLabel: r.variant_label,
+  }))
+}
+
+/** The families the product names suggest. Reads only. */
+export async function getVariantSuggestions(db: DBExecutor = sql): Promise<VariantGroup[]> {
+  return matchVariantGroups(await loadMatchInputs(db))
+}
+
+/**
+ * Links the suggestions the owner ticked. Each group is worked out again from the products as
+ * they are now, so only ids come from the caller: a child that no longer matches is ignored.
+ * Each group sits under a savepoint, so one that cannot be linked is reported and the rest are.
+ * Run inside a transaction.
+ */
+export async function applyVariantGroups(
+  groups: { parentId: number; childIds: number[] }[],
+  db: DBExecutor,
+): Promise<{ linked: number; failed: { parentId: number; error: string }[] }> {
+  const tx = db as postgres.TransactionSql
+  if (typeof tx.savepoint !== "function") throw new Error("applyVariantGroups must run inside a transaction")
+
+  const wanted = new Map(groups.map((g) => [g.parentId, new Set(g.childIds)]))
+  const failed: { parentId: number; error: string }[] = []
+  let linked = 0
+  if (wanted.size === 0) return { linked, failed }
+
+  // Locked first, so none of them changes family between the matching and the linking.
+  const ids = [...wanted].flatMap(([parentId, childIds]) => [parentId, ...childIds])
+  await db`SELECT id FROM products WHERE id IN ${db(ids)} ORDER BY id FOR UPDATE`
+
+  const products = await loadMatchInputs(db)
+  const byId = new Map(products.map((p) => [p.id, p]))
+  const current = new Map(matchVariantGroups(products).map((g) => [g.parentId, g]))
+
+  for (const [parentId, childIds] of wanted) {
+    const group = current.get(parentId)
+    const children = group?.children.filter((c) => childIds.has(c.id)) ?? []
+    if (!group || children.length === 0) {
+      failed.push({ parentId, error: "Nothing left to link: these products have changed." })
+      continue
+    }
+    const parent = byId.get(parentId)!
+    try {
+      await tx.savepoint((sp) => linkAsVariants({
+        name: parent.name,
+        members: [
+          { id: parentId, label: parent.familyId != null ? parent.variantLabel ?? "" : "" },
+          ...children.map((c) => ({ id: c.id, label: c.label })),
+        ],
+      }, sp))
+      linked++
+    } catch (err) {
+      if (err instanceof FamilyError) failed.push({ parentId, error: err.message })
+      else if ((err as { code?: string }).code === "23505") {
+        failed.push({ parentId, error: "A family with that name already exists in this store." })
+      } else throw err
+    }
+  }
+  return { linked, failed }
 }

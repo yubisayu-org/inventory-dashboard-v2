@@ -21,12 +21,14 @@ import {
 import { LinkVariantsDialog, FamilyMenu, FamilyEditDialog, unlinkFamily } from "./FamilyDialogs"
 import { MethodPill, SelectBox, chipCls } from "./ProductBits"
 import BulkPriceDialog from "./BulkPriceDialog"
+import FindVariantsDialog from "./FindVariantsDialog"
 import { knownTargetRows, sharedValas, sharedCurrency, savedMessage } from "@/lib/bulk-preview"
 import { usePaginatedFetch, type PageData } from "@/hooks/usePaginatedFetch"
 import { useRememberedValue } from "@/hooks/useRememberedValue"
 import ToggleSwitch from "@/components/ToggleSwitch"
 import SearchableSelect from "@/components/SearchableSelect"
 import SearchInput from "@/components/SearchInput"
+import Button from "@/components/Button"
 import {
   calcAbroadPrice, calcRupiahFeePrice, abroadProfit, calcKursPrice, kursProfit,
   calcFlatFeeValasPrice, flatFeeAmount, flatFeeFloorApplies, landedCost, type FlatFeeMode,
@@ -271,6 +273,7 @@ export default function ProductsPageClient() {
   const [bulkNotice, setBulkNotice] = useState("")
 
   const [linkDialog, setLinkDialog] = useState<{ products: ProductRow[]; keptCount: number } | null>(null)
+  const [findVariantsOpen, setFindVariantsOpen] = useState(false)
   const [expandedFamilies, setExpandedFamilies] = useState<Set<number>>(() => new Set())
   const [familySheet, setFamilySheet] = useState<FamilyMeta | null>(null)
   const [familyEdit, setFamilyEdit] = useState<{ family: FamilyMeta; focus: "name" | "store" } | null>(null)
@@ -979,7 +982,10 @@ export default function ProductsPageClient() {
               </div>
             ) : undefined
           }
-          toolbarExtra={
+          toolbarExtra={<>
+            <Button variant="secondary" className="h-[38px]" onClick={() => setFindVariantsOpen(true)}>
+              Find variants
+            </Button>
             <button
               type="button"
               onClick={() => setAddOpen((o) => !o)}
@@ -992,7 +998,7 @@ export default function ProductsPageClient() {
               </svg>
               Add Product
             </button>
-          }
+          </>}
           initialVisibility={{
             id: false,
             type: false,
@@ -1061,6 +1067,9 @@ export default function ProductsPageClient() {
             )}
           </button>
         </div>
+        <Button variant="ghost" size="sm" className="self-end -my-1" onClick={() => setFindVariantsOpen(true)}>
+          Find variants
+        </Button>
         {listItems.length === 0 && (
           <div className="rounded-xl border border-cream-border bg-white p-8 text-center text-sm text-faint">{fetchState.loading ? "Loading…" : "No products"}</div>
         )}
@@ -1231,6 +1240,15 @@ export default function ProductsPageClient() {
           keptCount={linkDialog.keptCount}
           onClose={() => setLinkDialog(null)}
           onLinked={() => { setLinkDialog(null); clearSelection(); refreshRef.current() }}
+        />
+      )}
+
+      {findVariantsOpen && (
+        <FindVariantsDialog
+          onClose={(changed) => {
+            setFindVariantsOpen(false)
+            if (changed) { clearSelection(); reloadAll() }
+          }}
         />
       )}
 
