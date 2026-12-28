@@ -94,6 +94,43 @@ test("mainId names the only blank-labelled member, over all members", async () =
   }
 })
 
+test("a family with a main product sorts where the main's figure puts it", async () => {
+  const store = `${STORE}-sort`
+  const mk = async (name: string, price: number, family: number | null, label: string | null) => {
+    await sql`
+      INSERT INTO products (name, store, price, family_id, variant_label)
+      VALUES (${`${TAG} ${name}`}, ${store}, ${price}, ${family}, ${label})`
+  }
+  const family = async (name: string) => (await sql<{ id: number }[]>`
+    INSERT INTO product_families (name, store) VALUES (${`${TAG} ${name}`}, ${store}) RETURNING id`)[0].id
+  const names = async (sortDir: "asc" | "desc", search?: string, sortKey = "price") => {
+    const r = await getProductsPaginated({ page: 1, pageSize: 25, store, sortKey, sortDir, search })
+    return [...new Set(r.rows.map((x) => (x.familyId ? r.families[x.familyId].name : x.name)))]
+  }
+  try {
+    const moon = await family("moon")
+    await mk("moon plain", 500, moon, null)
+    await mk("moon colour", 100, moon, "Red")
+    await mk("middle", 300, null, null)
+    assert.deepEqual(await names("asc"), [`${TAG} middle`, `${TAG} moon`])
+    assert.deepEqual(await names("desc"), [`${TAG} moon`, `${TAG} middle`])
+    // The main's name places it too, not the alphabetically first member's.
+    assert.deepEqual(await names("asc", undefined, "name"), [`${TAG} middle`, `${TAG} moon`])
+    // Main hidden by the filter: the matched colour places it, as before.
+    await sql`UPDATE products SET gram = 1 WHERE store = ${store} AND name <> ${`${TAG} moon plain`}`
+    const hidden = await getProductsPaginated({ page: 1, pageSize: 25, store, gram: "filled", sortKey: "price", sortDir: "asc" })
+    assert.deepEqual(hidden.rows.map((x) => x.price), [100, 300])
+    // Two blank labels are no main: the family keeps its lowest price.
+    const two = await family("two")
+    await mk("two a", 900, two, null)
+    await mk("two b", 50, two, "")
+    assert.deepEqual(await names("asc"), [`${TAG} two`, `${TAG} middle`, `${TAG} moon`])
+  } finally {
+    await sql`DELETE FROM products WHERE store = ${store}`
+    await sql`DELETE FROM product_families WHERE store = ${store}`
+  }
+})
+
 test("a search returns only the matching variants but the family's full member list", async () => {
   const r = await getProductsPaginated({ page: 1, pageSize: 25, store: STORE, search: "yellow" })
   assert.equal(r.rows.length, 3)

@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ProductRow, FamilyMeta } from "@/lib/db"
 import { suggestFamily } from "@/lib/family-labels"
+import { productCountText } from "@/lib/product-list-items"
 import { useModalDismiss } from "@/hooks/useModalDismiss"
 import SearchableSelect from "@/components/SearchableSelect"
 import Button from "@/components/Button"
@@ -170,7 +171,7 @@ export function LinkVariantsDialog({ products, families, keptCount, onClose, onL
 /** Confirm, then dissolve the family (its products stay); onDone after a success, an alert on
  *  failure. Shared by the desktop menu and the mobile sheet. */
 export async function unlinkFamily(family: FamilyMeta, onDone: () => void): Promise<void> {
-  if (!confirm(`Unlink all ${family.variantCount} variants of "${family.name}"? The products stay; only the family goes.`)) return
+  if (!confirm(`Unlink all ${productCountText(family.variantCount)} of "${family.name}"? The products stay; only the family goes.`)) return
   try {
     const res = await fetch(`/api/sheets/product-families/${family.id}`, { method: "DELETE" })
     const json = await res.json().catch(() => ({}))
@@ -306,7 +307,7 @@ export function FamilyEditDialog({ family, stores, focus, onClose, onSaved }: {
     <ModalShell onClose={saving ? () => {} : onClose}>
       <div className="flex items-center justify-between -mx-6 px-6 border-b border-cream-border pb-3 md:mx-0 md:px-0 md:border-b-0 md:pb-0">
         <span className="text-base md:text-sm font-semibold text-foreground">Edit family</span>
-        <span className="text-xs text-faint">{family.variantCount} variants</span>
+        <span className="text-xs text-faint">{productCountText(family.variantCount)}</span>
       </div>
       <div className="grid gap-4 md:grid-cols-2 md:gap-3">
         <label className="flex flex-col gap-1">
@@ -327,7 +328,7 @@ export function FamilyEditDialog({ family, stores, focus, onClose, onSaved }: {
       </div>
       {patch.store !== undefined && (
         <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-          All {family.variantCount} variants move to {patch.store || "no store"} with the family.
+          Every product in the family ({productCountText(family.variantCount)}) moves to {patch.store || "no store"} with it.
         </p>
       )}
       <ErrorBox message={error} />

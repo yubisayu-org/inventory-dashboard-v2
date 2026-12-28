@@ -90,6 +90,21 @@ export function otherVariantCount(family: FamilyItem): number {
   return family.variantCount - (family.main ? 1 : 0)
 }
 
+/** The plain product is on the family row and is switched off. */
+export function mainIsInactive(family: FamilyItem): boolean {
+  return family.main != null && !family.main.isActive
+}
+
+/** The family is the plain product and nothing else: nothing to count or expand. */
+export function isMainOnly(family: FamilyItem): boolean {
+  return family.main != null && otherVariantCount(family) === 0
+}
+
+/** A count of a whole family, main included, as opposed to the row's "+N variants". */
+export function productCountText(n: number): string {
+  return `${n} product${n === 1 ? "" : "s"}`
+}
+
 /** Members of the family that the search / filter hid from the list. */
 export function hiddenVariantCount(family: FamilyItem): number {
   return Math.max(0, family.variantCount - matchedRows(family).length)

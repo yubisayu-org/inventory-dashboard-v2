@@ -14,7 +14,7 @@ import SelectionActionBar from "@/components/SelectionActionBar"
 import MobileActionSheet from "@/components/MobileActionSheet"
 import {
   buildListItems, familyCheckState, toggleFamily, toggleProduct, togglePage, pageAllSelected,
-  pageProductIds, bulkTarget, priceRange, hiddenVariantCount, otherVariantCount, productFiltersFrom,
+  pageProductIds, bulkTarget, priceRange, hiddenVariantCount, otherVariantCount, mainIsInactive, isMainOnly, productCountText, productFiltersFrom,
   effectiveSelection, hiddenVariantsNote, selectionCount,
   type ListItem, type CheckState,
 } from "@/lib/product-list-items"
@@ -568,12 +568,12 @@ export default function ProductsPageClient() {
               ) : (
                 <span className="font-semibold whitespace-nowrap">{p.name}</span>
               )}
-              {hidden > 0 ? (
+              {isMainOnly(p.family) ? null : hidden > 0 ? (
                 <span className="text-xs text-muted whitespace-nowrap">{p.family.rows.length} of {others} match</span>
               ) : (
                 <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-medium bg-brand/10 text-brand whitespace-nowrap">{main ? `+${others} variant${others === 1 ? "" : "s"}` : `${others} variants`}</span>
               )}
-              {!p.isActive && (
+              {(!p.isActive || mainIsInactive(p.family)) && (
                 <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-surface-sunken text-muted border border-cream-border whitespace-nowrap">Inactive</span>
               )}
             </span>
@@ -953,7 +953,7 @@ export default function ProductsPageClient() {
           data={listItems}
           columns={gridColumns}
           getRowId={(row) => String(row.id)}
-          canExpandRow={(row) => Boolean(row.family)}
+          canExpandRow={(row) => Boolean(row.family && !isMainOnly(row.family))}
           renderExpandedRow={renderVariants}
           searchPlaceholder="Search name, store, country…"
           fullWidthSearch
@@ -1068,7 +1068,8 @@ export default function ProductsPageClient() {
         {listItems.map((item) => {
           const fam = item.family
           if (!fam) return renderMobileProduct(item, false)
-          const open = expandedFamilies.has(fam.id)
+          const only = isMainOnly(fam)
+          const open = !only && expandedFamilies.has(fam.id)
           const main = fam.main
           const others = otherVariantCount(fam)
           const range = main ? null : priceRange(fam)
@@ -1096,7 +1097,10 @@ export default function ProductsPageClient() {
                   >
                     <div className="font-semibold text-foreground text-sm uppercase">{fam.store || "—"}</div>
                     <div className="text-sm text-foreground mt-2 break-words">{fam.name}</div>
-                    <div className="text-xs text-faint mt-1">{main ? `+${others} variant${others === 1 ? "" : "s"}` : `${others} variants`}</div>
+                    {!only && <div className="text-xs text-faint mt-1">{main ? `+${others} variant${others === 1 ? "" : "s"}` : `${others} variants`}</div>}
+                    {mainIsInactive(fam) && (
+                      <span className="inline-flex items-center mt-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-surface-sunken text-muted border border-cream-border">Inactive</span>
+                    )}
                   </button>
                   <div className="shrink-0 flex flex-col items-end gap-2">
                     <button
@@ -1119,22 +1123,29 @@ export default function ProductsPageClient() {
                     )}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  aria-expanded={main ? open : undefined}
-                  onClick={() => toggleFamilyOpen(fam.id)}
-                  className="w-full flex items-center justify-between gap-3 mt-2.5 pt-2.5 border-t border-cream-border"
-                >
-                  <span className="text-xs text-faint">{open ? "Hide variants" : "Show variants"}</span>
-                  <span className="flex items-center gap-2">
-                    <span className="text-sm font-semibold text-foreground tabular-nums whitespace-nowrap">
-                      Rp {range ? `${fmt(range[0])} – ${fmt(range[1])}` : fmt(item.price)}
+                {only ? (
+                  // Nothing to expand: the bar is just the price.
+                  <div className="flex justify-end mt-2.5 pt-2.5 border-t border-cream-border">
+                    <span className="text-sm font-semibold text-foreground tabular-nums whitespace-nowrap">Rp {fmt(item.price)}</span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    aria-expanded={main ? open : undefined}
+                    onClick={() => toggleFamilyOpen(fam.id)}
+                    className="w-full flex items-center justify-between gap-3 mt-2.5 pt-2.5 border-t border-cream-border"
+                  >
+                    <span className="text-xs text-faint">{open ? "Hide variants" : "Show variants"}</span>
+                    <span className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-foreground tabular-nums whitespace-nowrap">
+                        Rp {range ? `${fmt(range[0])} – ${fmt(range[1])}` : fmt(item.price)}
+                      </span>
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`text-faint transition-transform ${open ? "rotate-180" : ""}`}>
+                        <path d="m6 9 6 6 6-6" />
+                      </svg>
                     </span>
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`text-faint transition-transform ${open ? "rotate-180" : ""}`}>
-                      <path d="m6 9 6 6 6-6" />
-                    </svg>
-                  </span>
-                </button>
+                  </button>
+                )}
               </div>
               {open && (
                 <div className="flex flex-col gap-2 pl-4 border-l-2 border-cream-border ml-2">
@@ -1260,7 +1271,7 @@ export default function ProductsPageClient() {
             open
             onClose={() => setFamilySheet(null)}
             title={fam.name}
-            subtitle={`${fam.variantCount} variants`}
+            subtitle={productCountText(fam.variantCount)}
             actions={[
               { label: "Reprice", icon: ic("M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5"), onClick: () => openBulk({ action: "reprice", target }) },
               { label: "Set store price", icon: ic("M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"), onClick: () => openBulk({ action: "set_valas", target }) },

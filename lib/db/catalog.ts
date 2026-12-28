@@ -375,20 +375,32 @@ export async function getProductsPaginated(opts: {
   // A group sorts by its lowest value going up and its highest going down, so a family sits
   // where its best-placed member would; MIN(p.id) breaks ties so paging stays stable.
   const agg = sortDir === "ASC" ? "MIN" : "MAX"
+  // A family with a main product shows that product's figures, so it sits by them instead —
+  // unless the filter hid the main.
+  const groupKey = `CASE WHEN bool_or(is_main) THEN MAX(sk) FILTER (WHERE is_main) ELSE ${agg}(sk) END`
 
   // Matched products -> groups (a family, or a loose product on its own) -> one page of
   // groups -> every MATCHING product of those groups. The params are shared with the count.
   const dataQuery = sql.unsafe(
-    `WITH matched AS (
-       SELECT p.id, ${sortCol} AS sk, COALESCE('f' || p.family_id, 'p' || p.id) AS gk
+    `WITH mains AS (
+       SELECT MIN(id) AS main_id
+       FROM products
+       WHERE family_id IS NOT NULL AND NULLIF(btrim(variant_label), '') IS NULL
+       GROUP BY family_id
+       HAVING COUNT(*) = 1
+     ),
+     matched AS (
+       SELECT p.id, ${sortCol} AS sk, COALESCE('f' || p.family_id, 'p' || p.id) AS gk,
+              mains.main_id IS NOT NULL AS is_main
        ${PRODUCT_FROM}
+       LEFT JOIN mains ON mains.main_id = p.id
        ${where}
      ),
      page_groups AS (
-       SELECT gk, ROW_NUMBER() OVER (ORDER BY ${agg}(sk) ${sortDir}, MIN(id) ${sortDir}) AS rn
+       SELECT gk, ROW_NUMBER() OVER (ORDER BY ${groupKey} ${sortDir}, MIN(id) ${sortDir}) AS rn
        FROM matched
        GROUP BY gk
-       ORDER BY ${agg}(sk) ${sortDir}, MIN(id) ${sortDir}
+       ORDER BY ${groupKey} ${sortDir}, MIN(id) ${sortDir}
        LIMIT ${pageSize} OFFSET ${offset}
      )
      SELECT p.id, p.name, p.store, p.price, p.gram,

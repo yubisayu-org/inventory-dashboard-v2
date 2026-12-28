@@ -5,6 +5,7 @@ import {
   buildListItems, familyCheckState, toggleFamily, toggleProduct, togglePage, pageAllSelected,
   pageProductIds, bulkTarget, priceRange, hiddenVariantCount, productFiltersFrom,
   effectiveSelection, hiddenVariantsNote, selectionCount, otherVariantCount,
+  mainIsInactive, isMainOnly, productCountText,
 } from "./product-list-items"
 
 function row(id: number, over: Partial<ProductRow> = {}): ProductRow {
@@ -275,4 +276,31 @@ test("ticking and bulk targets still include the main product", () => {
   assert.deepEqual(pageProductIds(items), [4, 5, 6])
   const shown = effectiveSelection({ selected: new Set(), selectAllMatching: true, items })
   assert.deepEqual([...shown].sort(), [4, 5, 6])
+})
+
+test("an inactive main is called out, whatever the other colours are", () => {
+  const rows = mainRows().map((r) => ({ ...r, isActive: r.id !== 4 }))
+  const [f] = buildListItems(rows, mainMeta)
+  assert.equal(f.isActive, true)
+  assert.equal(mainIsInactive(f.family!), true)
+  assert.equal(mainIsInactive(buildListItems(mainRows(), mainMeta)[0].family!), false)
+  // No main on screen, nothing to call out.
+  const hidden = buildListItems(rows.filter((r) => r.id !== 4), mainMeta)
+  assert.equal(mainIsInactive(hidden[0].family!), false)
+})
+
+test("a family of just the plain product has no other variants to show", () => {
+  const only = buildListItems([row(4, { familyId: 7 })], { 7: fam(7, [4], { mainId: 4 }) })
+  assert.equal(isMainOnly(only[0].family!), true)
+  assert.equal(isMainOnly(buildListItems(mainRows(), mainMeta)[0].family!), false)
+  // Others exist but the search hid them: still not main-only.
+  assert.equal(isMainOnly(buildListItems(mainRows().filter((r) => r.id === 4), mainMeta)[0].family!), false)
+  // One member that carries a label is an ordinary variant row.
+  const labelled = buildListItems([row(4, { familyId: 7, variantLabel: "Red" })], { 7: fam(7, [4]) })
+  assert.equal(isMainOnly(labelled[0].family!), false)
+})
+
+test("whole-family counts are worded as products", () => {
+  assert.equal(productCountText(1), "1 product")
+  assert.equal(productCountText(3), "3 products")
 })
