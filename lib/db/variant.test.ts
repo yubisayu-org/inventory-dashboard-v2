@@ -251,3 +251,16 @@ test("adding the plain product from a colour makes the new product main", async 
   assert.deepEqual({ ...(await row(plain)) }, { family_id: fam.id, variant_label: null })
   assert.deepEqual({ ...(await row(brown)) }, { family_id: fam.id, variant_label: "Brown" })
 })
+
+test("a multi-word colour is read against the family name", async () => {
+  await mk("wide")
+  const brown = await mk("wide - Light Brown")
+  const first = await dup(brown, "wide - Light Grey")
+  assert.equal((await row(first.id)).variant_label, "Light Grey")
+  // And once the source is already in the family.
+  const second = await dup(brown, "wide - Light Blue")
+  assert.equal((await row(second.id)).variant_label, "Light Blue")
+  const added = await mk("wide - Light Pink")
+  await sql.begin((tx) => addProductToFamilyOf(added, brown, null, tx))
+  assert.equal((await row(added)).variant_label, "Light Pink")
+})

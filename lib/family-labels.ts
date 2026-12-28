@@ -38,12 +38,19 @@ export function suggestFamily(names: string[]): { familyName: string; labels: st
 
 /**
  * The label for a new variant of `sourceName`: the typed one, else what its name adds to the
- * source's, else the whole name. Never blank, since blank marks the family's main product.
+ * source's or to the family's, else what differs from the source's, else the whole name.
+ * Never blank, since blank marks the family's main product.
  */
-export function variantLabelFor(sourceName: string, newName: string, typed: string | null): string {
+export function variantLabelFor(
+  sourceName: string,
+  familyName: string,
+  newName: string,
+  typed: string | null,
+): string {
   return (
     typed?.trim() ||
     labelFromName(sourceName, newName) ||
+    labelFromName(familyName, newName) ||
     suggestFamily([sourceName, newName]).labels[1] ||
     newName.trim()
   )

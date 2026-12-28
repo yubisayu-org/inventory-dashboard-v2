@@ -1583,7 +1583,9 @@ export async function duplicateProductAsVariant(
   const familyId = await ensureFamilyFor(fromProductId, db)
   const [source] = await db<{ name: string }[]>`
     SELECT name FROM products WHERE id = ${fromProductId}`
-  const label = variantLabelFor(source.name, wanted, variantLabel)
+  const [family] = await db<{ name: string }[]>`
+    SELECT name FROM product_families WHERE id = ${familyId}`
+  const label = variantLabelFor(source.name, family.name, wanted, variantLabel)
 
   const [row] = (await db`
     INSERT INTO products (

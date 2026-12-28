@@ -529,7 +529,9 @@ export async function addProductToFamilyOf(
          AND NULLIF(btrim(variant_label), '') IS NULL`
     isMain = others.length === 0
   }
-  const variantLabel = isMain ? null : variantLabelFor(source.name, child.name, label)
+  const [family] = await db<{ name: string }[]>`
+    SELECT name FROM product_families WHERE id = ${familyId}`
+  const variantLabel = isMain ? null : variantLabelFor(source.name, family.name, child.name, label)
   await db`
     UPDATE products
        SET family_id = ${familyId}, variant_label = ${variantLabel}, updated_at = NOW()

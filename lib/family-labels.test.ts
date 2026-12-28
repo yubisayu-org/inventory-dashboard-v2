@@ -62,10 +62,11 @@ test("the family name loses a trailing separator", () => {
 })
 
 test("a new variant's label is never blank", () => {
-  assert.equal(variantLabelFor("X", "X - Black", " Onyx "), "Onyx")
-  assert.equal(variantLabelFor("X", "X - Black", null), "Black")
-  assert.equal(variantLabelFor("X", "X Black", ""), "Black")
-  assert.equal(variantLabelFor("X - Brown", "X - Ivory", null), "Ivory")
-  assert.equal(variantLabelFor("Tote", "Weekender", null), "Weekender")
-  assert.equal(variantLabelFor("Tote", " tote ", null), "tote")
+  assert.equal(variantLabelFor("X", "X", "X - Black", " Onyx "), "Onyx")
+  assert.equal(variantLabelFor("X", "X", "X - Black", null), "Black")
+  assert.equal(variantLabelFor("X", "X", "X Black", ""), "Black")
+  assert.equal(variantLabelFor("X - Brown", "X - Brown", "X - Ivory", null), "Ivory")
+  assert.equal(variantLabelFor("Tote", "Tote", "Weekender", null), "Weekender")
+  assert.equal(variantLabelFor("Tote", "Tote", " tote ", null), "tote")
+  assert.equal(variantLabelFor("X - Light Brown", "X", "X - Light Grey", null), "Light Grey")
 })
