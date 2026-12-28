@@ -4,7 +4,7 @@ import type { ProductRow, FamilyMeta } from "./db"
 import {
   buildListItems, familyCheckState, toggleFamily, toggleProduct, togglePage, pageAllSelected,
   pageProductIds, bulkTarget, priceRange, hiddenVariantCount, productFiltersFrom,
-  effectiveSelection, hiddenVariantsNote, selectionCount,
+  effectiveSelection, hiddenVariantsNote, selectionCount, otherVariantCount,
 } from "./product-list-items"
 
 function row(id: number, over: Partial<ProductRow> = {}): ProductRow {
@@ -22,7 +22,7 @@ function row(id: number, over: Partial<ProductRow> = {}): ProductRow {
 function fam(id: number, memberIds: number[], over: Partial<FamilyMeta> = {}): FamilyMeta {
   return {
     id, name: `Family ${id}`, store: "Longchamp", memberIds, variantCount: memberIds.length,
-    minPrice: 100_000, maxPrice: 100_000, ...over,
+    minPrice: 100_000, maxPrice: 100_000, mainId: null, ...over,
   }
 }
 
@@ -212,4 +212,67 @@ test("the bar counts what the target will touch", () => {
   assert.equal(selectionCount({ selected: new Set([4, 5, 6]), selectAllMatching: false, productCount: 200 }), 3)
   // All-matching sends the filter, which resolves to the matching products.
   assert.equal(selectionCount({ selected: new Set([4, 5, 6]), selectAllMatching: true, productCount: 200 }), 200)
+})
+
+// ── the plain (main) product as the family's head ─────────────────────────
+
+const mainMeta = { 7: fam(7, [4, 5, 6], { name: "Moon Bag", mainId: 4, minPrice: 90_000, maxPrice: 130_000 }) }
+// The main row is deliberately not first: mainId decides, never row order.
+const mainRows = () => [
+  row(5, { familyId: 7, variantLabel: "Brown", price: 90_000, pricingMethod: "overseas" }),
+  row(4, { familyId: 7, price: 120_000, pricingMethod: "tier_kurs", gram: 300 }),
+  row(6, { familyId: 7, variantLabel: "Ivory", price: 130_000 }),
+]
+
+test("with a main product the family row is that product, and the variants exclude it", () => {
+  const [f] = buildListItems(mainRows(), mainMeta)
+  assert.equal(f.id, -7)
+  assert.equal(f.name, "Moon Bag")
+  assert.equal(f.price, 120_000)
+  assert.equal(f.pricingMethod, "tier_kurs")
+  assert.equal(f.gram, 300)
+  assert.equal(f.variantLabel, null)
+  assert.equal(f.family!.main?.id, f.family!.mainId)
+  assert.deepEqual(f.family!.rows.map((r) => r.id), [5, 6])
+  assert.equal(otherVariantCount(f.family!), 2)
+  assert.equal(hiddenVariantCount(f.family!), 0)
+})
+
+test("a main hidden by the search leaves the family row as it was", () => {
+  const [f] = buildListItems(mainRows().filter((r) => r.id !== 4), mainMeta)
+  assert.equal(f.family!.main, null)
+  assert.equal(f.price, 90_000)
+  assert.equal(f.pricingMethod, "overseas")
+  assert.deepEqual(f.family!.rows.map((r) => r.id), [5, 6])
+  assert.equal(otherVariantCount(f.family!), 3)
+  assert.equal(hiddenVariantCount(f.family!), 1)
+})
+
+test("no mainId, no main", () => {
+  const [f] = buildListItems([row(4, { familyId: 7 }), row(5, { familyId: 7 })], { 7: fam(7, [4, 5]) })
+  assert.equal(f.family!.main, null)
+  assert.deepEqual(f.family!.rows.map((r) => r.id), [4, 5])
+})
+
+test("hidden variants are not miscounted when the main is shown", () => {
+  const [f] = buildListItems(mainRows().filter((r) => r.id !== 6), mainMeta)
+  assert.equal(otherVariantCount(f.family!), 2)
+  assert.equal(hiddenVariantCount(f.family!), 1)
+  assert.equal(hiddenVariantsNote(f.family!, new Set([4, 5])), "1 variant hidden by the search, not selected")
+})
+
+test("the family's active state counts the main product", () => {
+  const rows = mainRows().map((r) => ({ ...r, isActive: r.id === 4 }))
+  assert.equal(buildListItems(rows, mainMeta)[0].isActive, true)
+})
+
+test("ticking and bulk targets still include the main product", () => {
+  const items = buildListItems(mainRows(), mainMeta)
+  const ticked = toggleFamily(new Set(), items[0].family!.memberIds)
+  assert.equal(familyCheckState(ticked, items[0].family!.memberIds), "checked")
+  assert.equal(familyCheckState(new Set([5, 6]), items[0].family!.memberIds), "indeterminate")
+  assert.deepEqual(bulkTarget({ selectAllMatching: false, filters: {}, selected: ticked }), { ids: [4, 5, 6] })
+  assert.deepEqual(pageProductIds(items), [4, 5, 6])
+  const shown = effectiveSelection({ selected: new Set(), selectAllMatching: true, items })
+  assert.deepEqual([...shown].sort(), [4, 5, 6])
 })

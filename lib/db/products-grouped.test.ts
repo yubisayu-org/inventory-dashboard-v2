@@ -64,6 +64,36 @@ test("page holds the whole family and its meta", async () => {
   assert.deepEqual(r.rows.map((x) => x.variantLabel), ["Blue L", "Blue M", "Blue S", "Yellow L", "Yellow M", "Yellow S"])
 })
 
+test("mainId names the only blank-labelled member, over all members", async () => {
+  const mk = async (name: string, labels: (string | null)[]) => {
+    const [f] = await sql<{ id: number }[]>`
+      INSERT INTO product_families (name, store) VALUES (${`${TAG} ${name}`}, ${`${STORE}-main`}) RETURNING id`
+    const ids: number[] = []
+    for (const [i, label] of labels.entries()) {
+      const [p] = await sql<{ id: number }[]>`
+        INSERT INTO products (name, store, price, family_id, variant_label)
+        VALUES (${`${TAG} ${name} ${i}`}, ${`${STORE}-main`}, 1, ${f.id}, ${label}) RETURNING id`
+      ids.push(p.id)
+    }
+    return { id: f.id, ids }
+  }
+  try {
+    const one = await mk("onemain", ["Red", "  ", "Blue"])
+    const two = await mk("twomain", [null, "", "Blue"])
+    const none = await mk("nomain", ["Red", "Blue"])
+    const r = await getProductsPaginated({ page: 1, pageSize: 25, store: `${STORE}-main` })
+    assert.equal(r.families[one.id].mainId, one.ids[1])
+    assert.equal(r.families[two.id].mainId, null)
+    assert.equal(r.families[none.id].mainId, null)
+    // Still named when the search hides it.
+    const s = await getProductsPaginated({ page: 1, pageSize: 25, store: `${STORE}-main`, search: "onemain 0" })
+    assert.equal(s.families[one.id].mainId, one.ids[1])
+  } finally {
+    await sql`DELETE FROM products WHERE store = ${`${STORE}-main`}`
+    await sql`DELETE FROM product_families WHERE store = ${`${STORE}-main`}`
+  }
+})
+
 test("a search returns only the matching variants but the family's full member list", async () => {
   const r = await getProductsPaginated({ page: 1, pageSize: 25, store: STORE, search: "yellow" })
   assert.equal(r.rows.length, 3)

@@ -14,7 +14,7 @@ import SelectionActionBar from "@/components/SelectionActionBar"
 import MobileActionSheet from "@/components/MobileActionSheet"
 import {
   buildListItems, familyCheckState, toggleFamily, toggleProduct, togglePage, pageAllSelected,
-  pageProductIds, bulkTarget, priceRange, hiddenVariantCount, productFiltersFrom,
+  pageProductIds, bulkTarget, priceRange, hiddenVariantCount, otherVariantCount, productFiltersFrom,
   effectiveSelection, hiddenVariantsNote, selectionCount,
   type ListItem, type CheckState,
 } from "@/lib/product-list-items"
@@ -555,13 +555,23 @@ export default function ProductsPageClient() {
         const p = row.original
         if (p.family) {
           const hidden = hiddenVariantCount(p.family)
+          const main = p.family.main
+          const others = otherVariantCount(p.family)
           return (
             <span className="inline-flex items-center gap-1.5">
-              <span className="font-semibold whitespace-nowrap">{p.name}</span>
-              {hidden > 0 ? (
-                <span className="text-xs text-muted whitespace-nowrap">{p.family.rows.length} of {p.family.variantCount} match</span>
+              {main ? (
+                // The row is the plain product: its name opens it, the chevron expands.
+                <>
+                  <button type="button" onClick={() => setEditingProduct(main)} title={`Edit ${main.name}`} className="font-semibold whitespace-nowrap text-left hover:text-brand hover:underline">{p.name}</button>
+                  <CopyButton value={`${main.name} ${fmt(main.price)}`} label="Copy name & price" />
+                </>
               ) : (
-                <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-medium bg-brand/10 text-brand whitespace-nowrap">{p.family.variantCount} variants</span>
+                <span className="font-semibold whitespace-nowrap">{p.name}</span>
+              )}
+              {hidden > 0 ? (
+                <span className="text-xs text-muted whitespace-nowrap">{p.family.rows.length} of {others} match</span>
+              ) : (
+                <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-medium bg-brand/10 text-brand whitespace-nowrap">{main ? `+${others} variant${others === 1 ? "" : "s"}` : `${others} variants`}</span>
               )}
               {!p.isActive && (
                 <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-surface-sunken text-muted border border-cream-border whitespace-nowrap">Inactive</span>
@@ -603,7 +613,9 @@ export default function ProductsPageClient() {
       filterFn: "numeric",
       enableColumnFilter: false,
       cell: ({ row }) => {
-        const range = row.original.family ? priceRange(row.original.family) : null
+        const fam = row.original.family
+        // With a main product the row shows its price, not the family's range.
+        const range = fam && !fam.main ? priceRange(fam) : null
         return (
           <span className="tabular-nums font-medium whitespace-nowrap">
             {range ? `${fmt(range[0])} – ${fmt(range[1])}` : fmt(row.original.price)}
@@ -652,19 +664,23 @@ export default function ProductsPageClient() {
       enableColumnFilter: false,
       enableHiding: false,
       // A family has no switch of its own: each variant keeps its own, in the expanded rows.
-      cell: ({ row }) => row.original.family ? null : (
-        <ToggleSwitch
-          checked={row.original.isActive}
-          onChange={(next) => handleToggleActive(row.original, next)}
-          label={`Toggle ${row.original.name} active`}
-        />
-      ),
+      // A main product has no row there, so its switch is on the family row.
+      cell: ({ row }) => {
+        const target = row.original.family ? row.original.family.main : row.original
+        return target && (
+          <ToggleSwitch
+            checked={target.isActive}
+            onChange={(next) => handleToggleActive(target, next)}
+            label={`Toggle ${target.name} active`}
+          />
+        )
+      },
     },
     {
       id: "actions",
       header: "",
-      // Wide enough for a family's three buttons; a product's three icons sit at its left.
-      size: 240,
+      // Wide enough for a family's buttons; a product's three icons sit at its left.
+      size: 264,
       enableSorting: false,
       enableColumnFilter: false,
       enableHiding: false,
@@ -673,6 +689,7 @@ export default function ProductsPageClient() {
         if (fam) {
           // A family's own buttons name the family, whatever is ticked.
           const target = bulkTarget({ familyId: fam.id, selectAllMatching: false, filters: {}, selected: new Set() })
+          const main = fam.main
           return (
             <div className="flex items-center gap-1.5">
               <button type="button" className={miniBtnCls} onClick={() => openBulk({ action: "reprice", target })}>
@@ -681,6 +698,15 @@ export default function ProductsPageClient() {
               <button type="button" className={miniBtnCls} onClick={() => openBulk({ action: "set_valas", target })}>
                 Set store price
               </button>
+              {/* Adding a colour starts from the plain product, which has no row of its own. */}
+              {main && (
+                <button type="button" onClick={() => handleDuplicate(main)} title="Duplicate" aria-label={`Duplicate ${main.name}`} className="text-faint hover:text-brand transition-colors">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                  </svg>
+                </button>
+              )}
               <FamilyMenu
                 family={fam}
                 onEdit={(focus) => setFamilyEdit({ family: fam, focus })}
@@ -1043,7 +1069,9 @@ export default function ProductsPageClient() {
           const fam = item.family
           if (!fam) return renderMobileProduct(item, false)
           const open = expandedFamilies.has(fam.id)
-          const range = priceRange(fam)
+          const main = fam.main
+          const others = otherVariantCount(fam)
+          const range = main ? null : priceRange(fam)
           const hiddenNote = hiddenVariantsNote(fam, effectiveSelected)
           const state = familyCheckState(effectiveSelected, fam.memberIds)
           return (
@@ -1059,15 +1087,16 @@ export default function ProductsPageClient() {
                       label={`Select every variant of ${fam.name}`}
                     />
                   </div>
+                  {/* With a main product this opens it; only the bar below expands. */}
                   <button
                     type="button"
-                    aria-expanded={open}
-                    onClick={() => toggleFamilyOpen(fam.id)}
+                    aria-expanded={main ? undefined : open}
+                    onClick={() => (main ? setEditingProduct(main) : toggleFamilyOpen(fam.id))}
                     className="min-w-0 flex-1 text-left"
                   >
                     <div className="font-semibold text-foreground text-sm uppercase">{fam.store || "—"}</div>
                     <div className="text-sm text-foreground mt-2 break-words">{fam.name}</div>
-                    <div className="text-xs text-faint mt-1">{fam.variantCount} variants</div>
+                    <div className="text-xs text-faint mt-1">{main ? `+${others} variant${others === 1 ? "" : "s"}` : `${others} variants`}</div>
                   </button>
                   <div className="shrink-0 flex flex-col items-end gap-2">
                     <button
@@ -1078,17 +1107,28 @@ export default function ProductsPageClient() {
                     >
                       ⋯
                     </button>
+                    {main && (
+                      <>
+                        <CopyButton value={`${main.name} ${fmt(main.price)}`} label="Copy name & price" />
+                        <ToggleSwitch
+                          checked={main.isActive}
+                          onChange={(next) => handleToggleActive(main, next)}
+                          label={`Toggle ${main.name} active`}
+                        />
+                      </>
+                    )}
                   </div>
                 </div>
                 <button
                   type="button"
+                  aria-expanded={main ? open : undefined}
                   onClick={() => toggleFamilyOpen(fam.id)}
                   className="w-full flex items-center justify-between gap-3 mt-2.5 pt-2.5 border-t border-cream-border"
                 >
                   <span className="text-xs text-faint">{open ? "Hide variants" : "Show variants"}</span>
                   <span className="flex items-center gap-2">
                     <span className="text-sm font-semibold text-foreground tabular-nums whitespace-nowrap">
-                      Rp {range ? `${fmt(range[0])} – ${fmt(range[1])}` : fmt(fam.minPrice)}
+                      Rp {range ? `${fmt(range[0])} – ${fmt(range[1])}` : fmt(item.price)}
                     </span>
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`text-faint transition-transform ${open ? "rotate-180" : ""}`}>
                       <path d="m6 9 6 6 6-6" />

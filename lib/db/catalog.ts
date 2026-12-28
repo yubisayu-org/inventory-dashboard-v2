@@ -193,6 +193,8 @@ export interface FamilyMeta {
   /** ALL members of the family, matching the filter or not. */
   memberIds: number[]
   variantCount: number
+  /** The plain product: the one member with no label. Null when none or several have none. */
+  mainId: number | null
   minPrice: number
   maxPrice: number
 }
@@ -413,18 +415,21 @@ export async function getProductsPaginated(opts: {
       SELECT f.id, f.name, f.store,
              array_agg(p.id ORDER BY NULLIF(btrim(p.variant_label), '') NULLS FIRST, p.name, p.id) AS member_ids,
              COUNT(*)::int AS variant_count,
+             array_agg(p.id) FILTER (WHERE NULLIF(btrim(p.variant_label), '') IS NULL) AS main_ids,
              MIN(p.price) AS min_price, MAX(p.price) AS max_price
       FROM product_families f
       JOIN products p ON p.family_id = f.id
       WHERE f.id IN ${sql(ids)}
       GROUP BY f.id, f.name, f.store`
     for (const r of famRows) {
+      const mainIds = (r.main_ids as number[] | null) ?? []
       families[r.id as number] = {
         id: r.id as number,
         name: r.name as string,
         store: r.store as string,
         memberIds: (r.member_ids as number[]).map(Number),
         variantCount: r.variant_count as number,
+        mainId: mainIds.length === 1 ? Number(mainIds[0]) : null,
         minPrice: Number(r.min_price) || 0,
         maxPrice: Number(r.max_price) || 0,
       }
