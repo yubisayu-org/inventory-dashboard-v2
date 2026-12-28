@@ -94,6 +94,48 @@ test("mainId names the only blank-labelled member, over all members", async () =
   }
 })
 
+test("main is the member named like the family, else the one blank-labelled plain product", async () => {
+  const store = `${STORE}-head`
+  const family = async (name: string) => (await sql<{ id: number }[]>`
+    INSERT INTO product_families (name, store) VALUES (${`${TAG} ${name}`}, ${store}) RETURNING id`)[0].id
+  const mk = async (name: string, price: number, fam: number | null, label: string | null) => (await sql<{ id: number }[]>`
+    INSERT INTO products (name, store, price, family_id, variant_label)
+    VALUES (${`${TAG} ${name}`}, ${store}, ${price}, ${fam}, ${label}) RETURNING id`)[0].id
+  try {
+    // Linked by the old dialog: the plain product has its full name as label, a colour has none.
+    const x = await family("X")
+    await mk("X - Ivory", 100, x, null)
+    const plain = await mk("x ", 500, x, "10103 X")
+    await mk("X - Brown", 200, x, "Brown")
+    // A renamed family.
+    const moon = await family("Moon Bag")
+    const tote = await mk("Tote", 700, moon, null)
+    await mk("Tote - Red", 800, moon, "Red")
+    // Colours only, none of them labelled: no main.
+    const y = await family("Y")
+    await mk("Y - Ivory", 900, y, null)
+    await mk("Y:Brown", 950, y, "Brown")
+    const z = await family("Z")
+    await mk("Z - Ivory", 40, z, null)
+    await mk("Z \u2013 Brown", 50, z, null)
+    await mk("middle", 300, null, null)
+
+    const r = await getProductsPaginated({ page: 1, pageSize: 25, store, sortKey: "price", sortDir: "asc" })
+    assert.equal(r.families[x].mainId, plain)
+    assert.equal(r.families[x].memberIds[0], plain)
+    assert.equal(r.rows.filter((p) => p.familyId === x)[0].id, plain)
+    assert.equal(r.families[moon].mainId, tote)
+    assert.equal(r.families[y].mainId, null)
+    assert.equal(r.families[z].mainId, null)
+    // Z by its lowest (40), middle 300, X by its main (500, not 100), Moon Bag 700, Y by lowest.
+    const names = [...new Set(r.rows.map((p) => (p.familyId ? r.families[p.familyId].name : p.name)))]
+    assert.deepEqual(names, ["Z", "middle", "X", "Moon Bag", "Y"].map((n) => `${TAG} ${n}`))
+  } finally {
+    await sql`DELETE FROM products WHERE store = ${store}`
+    await sql`DELETE FROM product_families WHERE store = ${store}`
+  }
+})
+
 test("a family with a main product sorts where the main's figure puts it", async () => {
   const store = `${STORE}-sort`
   const mk = async (name: string, price: number, family: number | null, label: string | null) => {

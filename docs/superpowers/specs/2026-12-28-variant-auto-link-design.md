@@ -34,8 +34,9 @@ Families shipped on 23 Dec, but:
    Children already in a family are skipped; a parent already in a family makes the group join it.
 3. **Label suggestion fix** in Link as variants: leftover labels lose leading separators; a product
    with nothing left over gets a blank label (main), not its full name.
-4. **Plain product is the family head (B).** A family's main member = the one member whose label
-   is null/blank (if exactly one). When the family has a main member that is in the current page's
+4. **Plain product is the family head (B).** A family's main member = the only member named like
+   the family; else the only blank-labelled member whose name is not `<family><separator><rest>`;
+   else none. When the family has a main member that is in the current page's
    rows: the family row shows the main member's price and figures, clicking the row (name area)
    opens the main member's edit modal, and the expansion lists only the other members. A family
    without a main member behaves as today.
@@ -45,7 +46,7 @@ Families shipped on 23 Dec, but:
 - No change to ordering, the shopping list, invoices, stock: every order is for one exact product.
 - Per-colour prices stay independent (sale on one colour): a save of the main member changes only
   the main member; bulk actions keep their tick-to-include semantics.
-- No schema migration. "Main" = label null OR blank (`NULLIF(btrim(variant_label), '')`), so
+- No schema migration. Blank label = null OR blank (`NULLIF(btrim(variant_label), '')`), so
   existing `''` labels from the Link dialog count without a data fix. New writes store blank as NULL.
 - No ordering UI for "bag first, colour later" (later, with chat ordering).
 

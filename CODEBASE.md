@@ -390,10 +390,14 @@ Rules:
 
 **Main member and auto-linking** (no migration):
 
-- A family's **main** member is the single member whose `variant_label` is
-  NULL or blank (`NULLIF(btrim(variant_label), '')`): the plain product, meaning
-  "colour decided later". Zero or several blank members → no main. Members are
-  listed main first.
+- A family's **main** member is the plain product, meaning "colour decided
+  later" (`familyMainSql`, `lib/db/family-main.ts`):
+  1. the only member named like the family (case and outer spaces ignored),
+     whatever its label;
+  2. else the only member with a NULL/blank label whose name is not
+     `<family><separator><rest>` (that is a colour saved without a label);
+  3. else none.
+  Members are listed main first.
 - When a family has a main among the page's rows, the family row *is* that
   product: its price and figures, its edit modal on click, its Active / Copy /
   Duplicate; the expansion lists the other members. Price and figure sorts

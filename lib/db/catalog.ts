@@ -2,6 +2,7 @@ import sql from "../db-pool"
 import { tsToString } from "./helpers"
 import type { DBExecutor } from "./actor"
 import { dropFamilyIfEmpty, ensureFamilyFor } from "./product-families"
+import { familyMainSql } from "./family-main"
 import { labelFromName, variantLabelFor } from "../family-labels"
 import type {
   ProductRow, ProductIndoRow, CountryRow, WarehouseRow, KursTierRow, TierFeeBracketRow,
@@ -193,7 +194,7 @@ export interface FamilyMeta {
   /** ALL members of the family, matching the filter or not. */
   memberIds: number[]
   variantCount: number
-  /** The plain product: the one member with no label. Null when none or several have none. */
+  /** The plain product, which heads the family (rule: familyMainSql). Null when there is none. */
   mainId: number | null
   minPrice: number
   maxPrice: number
@@ -391,12 +392,7 @@ export async function getProductsPaginated(opts: {
   // Matched products -> groups (a family, or a loose product on its own) -> one page of
   // groups -> every MATCHING product of those groups. The params are shared with the count.
   const dataQuery = sql.unsafe(
-    `WITH mains AS (
-       SELECT MIN(id) AS main_id
-       FROM products
-       WHERE family_id IS NOT NULL AND NULLIF(btrim(variant_label), '') IS NULL
-       GROUP BY family_id
-       HAVING COUNT(*) = 1
+    `WITH mains AS (${familyMainSql()}
      ),
      matched AS (
        SELECT p.id, ${sortCol} AS sk, COALESCE('f' || p.family_id, 'p' || p.id) AS gk,
@@ -423,7 +419,7 @@ export async function getProductsPaginated(opts: {
      JOIN page_groups g ON g.gk = m.gk
      JOIN products p ON p.id = m.id
      LEFT JOIN countries c ON c.id = p.country_id
-     ORDER BY g.rn, NULLIF(btrim(p.variant_label), '') NULLS FIRST, p.name, p.id`,
+     ORDER BY g.rn, m.is_main DESC, NULLIF(btrim(p.variant_label), '') NULLS FIRST, p.name, p.id`,
     params,
   )
 
@@ -432,25 +428,27 @@ export async function getProductsPaginated(opts: {
     const ids = [...new Set(rows.map((r) => r.familyId).filter((x): x is number => x != null))]
     const families: Record<number, FamilyMeta> = {}
     if (ids.length === 0) return families
+    const mains = familyMainSql(`p.family_id IN (${ids.map(Number).join(",")})`)
     const famRows = await sql`
       SELECT f.id, f.name, f.store,
-             array_agg(p.id ORDER BY NULLIF(btrim(p.variant_label), '') NULLS FIRST, p.name, p.id) AS member_ids,
+             array_agg(p.id ORDER BY (p.id = m.main_id) DESC NULLS LAST,
+                       NULLIF(btrim(p.variant_label), '') NULLS FIRST, p.name, p.id) AS member_ids,
              COUNT(*)::int AS variant_count,
-             array_agg(p.id) FILTER (WHERE NULLIF(btrim(p.variant_label), '') IS NULL) AS main_ids,
+             MAX(m.main_id) AS main_id,
              MIN(p.price) AS min_price, MAX(p.price) AS max_price
       FROM product_families f
       JOIN products p ON p.family_id = f.id
+      LEFT JOIN (${sql.unsafe(mains)}) m ON m.family_id = f.id
       WHERE f.id IN ${sql(ids)}
       GROUP BY f.id, f.name, f.store`
     for (const r of famRows) {
-      const mainIds = (r.main_ids as number[] | null) ?? []
       families[r.id as number] = {
         id: r.id as number,
         name: r.name as string,
         store: r.store as string,
         memberIds: (r.member_ids as number[]).map(Number),
         variantCount: r.variant_count as number,
-        mainId: mainIds.length === 1 ? Number(mainIds[0]) : null,
+        mainId: r.main_id == null ? null : Number(r.main_id),
         minPrice: Number(r.min_price) || 0,
         maxPrice: Number(r.max_price) || 0,
       }
@@ -549,11 +547,9 @@ export async function addProductToFamilyOf(
   // member and takes no label, unless the family already has one.
   let isMain = false
   if (!label?.trim() && labelFromName(child.name, source.name) !== null) {
-    const others = await db`
-      SELECT 1 FROM products
-       WHERE family_id = ${familyId} AND id <> ${productId}
-         AND NULLIF(btrim(variant_label), '') IS NULL`
-    isMain = others.length === 0
+    const others = familyMainSql(`p.family_id = ${Number(familyId)} AND p.id <> ${Number(productId)}`)
+    const [main] = await db`SELECT main_id FROM (${db.unsafe(others)}) m WHERE main_id IS NOT NULL`
+    isMain = !main
   }
   const [family] = await db<{ name: string }[]>`
     SELECT name FROM product_families WHERE id = ${familyId}`

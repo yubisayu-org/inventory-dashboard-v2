@@ -12,7 +12,9 @@
 
 ## Global Constraints
 
-- No schema migration. "Main" member = `variant_label` NULL or blank: SQL `NULLIF(btrim(variant_label), '') IS NULL`, TS `!label?.trim()`.
+- No schema migration. "Main" member: the only member named like the family, else the only
+  blank-labelled one that is not `<family><separator><rest>` (revised in final review;
+  `lib/db/family-main.ts`). Blank label = `variant_label` NULL or blank: SQL `NULLIF(btrim(variant_label), '') IS NULL`, TS `!label?.trim()`.
 - New writes store a blank label as NULL (`label?.trim() || null`).
 - Separators for labels and matching: optional spaces + one of `-` `–` `—` `/` `|` `:` + optional spaces. A plain space is NOT a separator.
 - Orders, shopping list, invoices, per-product prices: untouched. A save of one product changes only that product.

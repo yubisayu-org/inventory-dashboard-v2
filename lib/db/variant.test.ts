@@ -264,3 +264,15 @@ test("a multi-word colour is read against the family name", async () => {
   await sql.begin((tx) => addProductToFamilyOf(added, brown, null, tx))
   assert.equal((await row(added)).variant_label, "Light Pink")
 })
+
+test("adding the plain product takes no label beside an unlabelled colour", async () => {
+  const [fam] = await sql<{ id: number }[]>`
+    INSERT INTO product_families (name, store) VALUES (${`${TAG} beside`}, 'MUJI') RETURNING id`
+  const ivory = await mk("beside - Ivory")
+  const brown = await mk("beside - Brown")
+  await sql`UPDATE products SET family_id = ${fam.id} WHERE id IN ${sql([ivory, brown])}`
+  await setVariantLabel(brown, "Brown", sql)
+  const plain = await mk("beside")
+  await sql.begin((tx) => addProductToFamilyOf(plain, brown, null, tx))
+  assert.deepEqual({ ...(await row(plain)) }, { family_id: fam.id, variant_label: null })
+})
