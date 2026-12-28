@@ -238,13 +238,17 @@ export async function applyVariantGroups(
     }
     const parent = byId.get(parentId)!
     try {
-      await tx.savepoint((sp) => linkAsVariants({
-        name: parent.name,
-        members: [
-          { id: parentId, label: parent.familyId != null ? parent.variantLabel ?? "" : "" },
-          ...children.map((c) => ({ id: c.id, label: c.label })),
-        ],
-      }, sp))
+      await tx.savepoint(async (sp) => {
+        // Gives an unlinked parent its family, joining one already named after it.
+        await ensureFamilyFor(parentId, sp)
+        await linkAsVariants({
+          name: parent.name,
+          members: [
+            { id: parentId, label: parent.familyId != null ? parent.variantLabel ?? "" : "" },
+            ...children.map((c) => ({ id: c.id, label: c.label })),
+          ],
+        }, sp)
+      })
       linked++
     } catch (err) {
       if (err instanceof FamilyError) failed.push({ parentId, error: err.message })

@@ -67,23 +67,39 @@ test("a parent already in a family keeps its label and the child joins it", asyn
   assert.deepEqual(await row(child), { family_id: fam, variant_label: "Red" })
 })
 
-test("a group whose family name is taken fails alone; another still links", async () => {
-  await add("Unrelated", await addFamily("Clash"), "A")
-  const clash = await add("Clash")
-  const clashChild = await add("Clash - Red")
+test("a family already named after the plain product is joined", async () => {
+  const fam = await addFamily("Clash")
+  const other = await add("Unrelated", fam, "A")
+  const parent = await add("Clash")
+  const child = await add("Clash - Red")
+
+  assert.deepEqual(await apply([{ parentId: parent, childIds: [child] }]), { linked: 1, failed: [] })
+  assert.deepEqual(await row(parent), { family_id: fam, variant_label: null })
+  assert.deepEqual(await row(child), { family_id: fam, variant_label: "Red" })
+  assert.deepEqual(await row(other), { family_id: fam, variant_label: "A" })
+  const [{ n }] = await sql<{ n: number }[]>`
+    SELECT count(*)::int AS n FROM product_families WHERE name = ${`${TAG} Clash`}`
+  assert.equal(n, 1)
+})
+
+test("a group that cannot be linked fails alone; another still links", async () => {
+  // The parent's family sits in another store, which linkAsVariants refuses.
+  const [f] = await sql<{ id: number }[]>`
+    INSERT INTO product_families (name, store) VALUES (${`${TAG} Astray`}, 'UNIQLO') RETURNING id`
+  const bad = await add("Belt", f.id)
+  const badChild = await add("Belt - Red")
   const ok = await add("Fine")
   const okChild = await add("Fine - Red")
 
   const result = await apply([
-    { parentId: clash, childIds: [clashChild] },
+    { parentId: bad, childIds: [badChild] },
     { parentId: ok, childIds: [okChild] },
   ])
   assert.equal(result.linked, 1)
   assert.equal(result.failed.length, 1)
-  assert.equal(result.failed[0].parentId, clash)
-  assert.match(result.failed[0].error, /already exists/)
-  assert.equal((await row(clash)).family_id, null)
-  assert.equal((await row(clashChild)).family_id, null)
+  assert.equal(result.failed[0].parentId, bad)
+  assert.match(result.failed[0].error, /is in UNIQLO/)
+  assert.equal((await row(badChild)).family_id, null)
   assert.ok((await row(okChild)).family_id)
 })
 

@@ -18,6 +18,9 @@ export async function GET() {
   }
 }
 
+/** One POST is one transaction, so it is kept short; the dialog sends its groups in runs. */
+const MAX_GROUPS = 200
+
 const isId = (n: unknown): n is number => Number.isInteger(n) && (n as number) > 0
 
 /** Link the ticked suggestions: { groups: [{ parentId, childIds }] }. */
@@ -37,6 +40,9 @@ export async function POST(req: NextRequest) {
       : null
     if (!groups || !groups.every((g) => isId(g.parentId) && g.childIds.length > 0 && g.childIds.every(isId))) {
       return NextResponse.json({ error: "groups must be product ids" }, { status: 400 })
+    }
+    if (groups.length > MAX_GROUPS) {
+      return NextResponse.json({ error: `Link at most ${MAX_GROUPS} groups at a time` }, { status: 400 })
     }
     const result = await withActor(session.user.email, (tx) => applyVariantGroups(groups, tx))
     return NextResponse.json(result)

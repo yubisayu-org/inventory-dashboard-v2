@@ -5,11 +5,13 @@
 
 import { useEffect, useState } from "react"
 import type { VariantGroup } from "@/lib/variant-matcher"
+import { chunk } from "@/lib/chunk"
 import Button from "@/components/Button"
 import { ModalShell, ErrorBox } from "./FamilyDialogs"
 import { SelectBox, chipCls } from "./ProductBits"
 
 const ENDPOINT = "/api/sheets/product-families/suggestions"
+const RUN_SIZE = 50
 const families = (n: number) => `${n} ${n === 1 ? "family" : "families"}`
 
 type Result = { linked: number; failed: { parentId: number; error: string }[] }
@@ -21,6 +23,7 @@ export default function FindVariantsDialog({ onClose }: {
   const [groups, setGroups] = useState<VariantGroup[] | null>(null)
   const [unticked, setUnticked] = useState<Set<number>>(() => new Set())
   const [saving, setSaving] = useState(false)
+  const [progress, setProgress] = useState("")
   const [sent, setSent] = useState(false)
   const [result, setResult] = useState<Result | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -53,24 +56,35 @@ export default function FindVariantsDialog({ onClose }: {
     })
   }
 
+  /** In runs, one after another; a run that fails stops the rest and keeps what is linked. */
   async function link() {
     setSaving(true)
     setSent(true)
     setError(null)
+    const total: Result = { linked: 0, failed: [] }
+    const count = ticked.length
+    let done = 0
     try {
-      const res = await fetch(ENDPOINT, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          groups: ticked.map((g) => ({ parentId: g.parentId, childIds: g.children.map((c) => c.id) })),
-        }),
-      })
-      const json = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(json.error ?? "Failed to link variants")
-      setResult(json)
+      for (const run of chunk(ticked, RUN_SIZE)) {
+        setProgress(`${done} / ${count}`)
+        const res = await fetch(ENDPOINT, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            groups: run.map((g) => ({ parentId: g.parentId, childIds: g.children.map((c) => c.id) })),
+          }),
+        })
+        const json = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(json.error ?? "Failed to link variants")
+        total.linked += json.linked
+        total.failed.push(...json.failed)
+        done += run.length
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to link variants")
+      const message = err instanceof Error ? err.message : "Failed to link variants"
+      setError(`${message}. Stopped with ${families(total.linked)} linked so far; open Find variants again for the rest.`)
     } finally {
+      setResult(total)
       setSaving(false)
     }
   }
@@ -149,7 +163,7 @@ export default function FindVariantsDialog({ onClose }: {
           <>
             <Button variant="secondary" onClick={close} disabled={saving}>Cancel</Button>
             <Button onClick={link} disabled={saving || ticked.length === 0}>
-              {saving ? "Linking…" : `Link ${families(ticked.length)}`}
+              {saving ? `Linking ${progress}…` : `Link ${families(ticked.length)}`}
             </Button>
           </>
         )}
