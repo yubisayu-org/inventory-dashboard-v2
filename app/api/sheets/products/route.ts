@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { requireSession, requireOwner } from "@/lib/api"
-import { getProductsPaginated, getProductStores, addProduct, addProductToFamilyOf, getCountries, withActor } from "@/lib/db"
+import { getProductsPaginated, getProductStores, addProduct, addProductToFamilyOf, getCountries, withActor, FamilyError } from "@/lib/db"
 import { computeProductPrice, PricingInputError } from "@/lib/pricing-server"
 import { parseProductFilters } from "@/lib/product-filters"
 import { toFlatFeeMode, toPricingMethod } from "@/lib/pricing"
@@ -94,7 +94,7 @@ export async function POST(req: NextRequest) {
         flatFeeMode,
       }, tx)
       // "Duplicate as variant" from an order request: the copy joins the family of the
-      // product it was copied from, if that product has one.
+      // product it was copied from, which gets a family now if it had none.
       const variantOf = Number(body.variantOf)
       if (Number.isInteger(variantOf) && variantOf > 0) {
         const label = typeof body.variantLabel === "string" ? body.variantLabel : null
@@ -108,6 +108,10 @@ export async function POST(req: NextRequest) {
     // The caller sent pricing inputs that cannot produce a price — a Rate row with no
     // country, say. Their problem, not ours, so 400 with the reason rather than a 500.
     if (err instanceof PricingInputError) {
+      return NextResponse.json({ error: err.message }, { status: 400 })
+    }
+    // The product being copied was deleted while the form was open.
+    if (err instanceof FamilyError) {
       return NextResponse.json({ error: err.message }, { status: 400 })
     }
     // products has UNIQUE (name, store), and hitting it is the ordinary way to

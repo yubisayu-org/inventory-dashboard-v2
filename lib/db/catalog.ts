@@ -1,7 +1,9 @@
 import sql from "../db-pool"
 import { tsToString } from "./helpers"
 import type { DBExecutor } from "./actor"
-import { dropFamilyIfEmpty } from "./product-families"
+import { dropFamilyIfEmpty, ensureFamilyFor } from "./product-families"
+import { familyMainSql } from "./family-main"
+import { labelFromName, variantLabelFor } from "../family-labels"
 import type {
   ProductRow, ProductIndoRow, CountryRow, WarehouseRow, KursTierRow, TierFeeBracketRow,
 } from "./types"
@@ -192,6 +194,8 @@ export interface FamilyMeta {
   /** ALL members of the family, matching the filter or not. */
   memberIds: number[]
   variantCount: number
+  /** The plain product, which heads the family (rule: familyMainSql). Null when there is none. */
+  mainId: number | null
   minPrice: number
   maxPrice: number
 }
@@ -333,6 +337,12 @@ export async function getProductIdsMatching(
   return { ids: idRows.map((r) => Number(r.id)), total: Number(countRows[0]?.c ?? 0) }
 }
 
+/** The sortable columns whose figure a family row takes from its main product. */
+const FROM_MAIN_SORT_KEYS = new Set([
+  "price", "type", "countryName", "valas", "gram", "kurs", "tieredKurs", "cargoPerKg",
+  "profitPct", "operationalFee", "packingFee", "cost", "profitFixed",
+])
+
 /**
  * One page of products with server-side search/filter/sort. LIMIT/OFFSET keeps
  * this bounded even as the catalogue grows. Mirrors getDuplicateFormRowsPaginated.
@@ -367,25 +377,35 @@ export async function getProductsPaginated(opts: {
     packingFee: "p.packing_fee", cost: "p.cost", profitFixed: "p.profit_fixed",
     createdAt: "p.created_at", updatedAt: "p.updated_at",
   }
-  const sortCol = (opts.sortKey && SORT_COLUMNS[opts.sortKey]) || "p.id"
+  const sortCol = opts.sortKey && Object.hasOwn(SORT_COLUMNS, opts.sortKey) ? SORT_COLUMNS[opts.sortKey] : "p.id"
   const sortDir = opts.sortDir === "asc" ? "ASC" : "DESC"
   // A group sorts by its lowest value going up and its highest going down, so a family sits
   // where its best-placed member would; MIN(p.id) breaks ties so paging stays stable.
   const agg = sortDir === "ASC" ? "MIN" : "MAX"
+  // A family with a main product shows that product's figures, so on those columns it sits
+  // by them instead — unless the filter hid the main. ID and the dates stay MIN/MAX, so a
+  // newly added colour still brings its family to the top under newest-first.
+  const groupKey = FROM_MAIN_SORT_KEYS.has(opts.sortKey ?? "")
+    ? `CASE WHEN bool_or(is_main) THEN MAX(sk) FILTER (WHERE is_main) ELSE ${agg}(sk) END`
+    : `${agg}(sk)`
 
   // Matched products -> groups (a family, or a loose product on its own) -> one page of
   // groups -> every MATCHING product of those groups. The params are shared with the count.
   const dataQuery = sql.unsafe(
-    `WITH matched AS (
-       SELECT p.id, ${sortCol} AS sk, COALESCE('f' || p.family_id, 'p' || p.id) AS gk
+    `WITH mains AS (${familyMainSql()}
+     ),
+     matched AS (
+       SELECT p.id, ${sortCol} AS sk, COALESCE('f' || p.family_id, 'p' || p.id) AS gk,
+              mains.main_id IS NOT NULL AS is_main
        ${PRODUCT_FROM}
+       LEFT JOIN mains ON mains.main_id = p.id
        ${where}
      ),
      page_groups AS (
-       SELECT gk, ROW_NUMBER() OVER (ORDER BY ${agg}(sk) ${sortDir}, MIN(id) ${sortDir}) AS rn
+       SELECT gk, ROW_NUMBER() OVER (ORDER BY ${groupKey} ${sortDir}, MIN(id) ${sortDir}) AS rn
        FROM matched
        GROUP BY gk
-       ORDER BY ${agg}(sk) ${sortDir}, MIN(id) ${sortDir}
+       ORDER BY ${groupKey} ${sortDir}, MIN(id) ${sortDir}
        LIMIT ${pageSize} OFFSET ${offset}
      )
      SELECT p.id, p.name, p.store, p.price, p.gram,
@@ -399,7 +419,7 @@ export async function getProductsPaginated(opts: {
      JOIN page_groups g ON g.gk = m.gk
      JOIN products p ON p.id = m.id
      LEFT JOIN countries c ON c.id = p.country_id
-     ORDER BY g.rn, p.variant_label NULLS LAST, p.name, p.id`,
+     ORDER BY g.rn, m.is_main DESC, NULLIF(btrim(p.variant_label), '') NULLS FIRST, p.name, p.id`,
     params,
   )
 
@@ -408,13 +428,17 @@ export async function getProductsPaginated(opts: {
     const ids = [...new Set(rows.map((r) => r.familyId).filter((x): x is number => x != null))]
     const families: Record<number, FamilyMeta> = {}
     if (ids.length === 0) return families
+    const mains = familyMainSql(`p.family_id IN (${ids.map(Number).join(",")})`)
     const famRows = await sql`
       SELECT f.id, f.name, f.store,
-             array_agg(p.id ORDER BY p.variant_label NULLS LAST, p.name, p.id) AS member_ids,
+             array_agg(p.id ORDER BY (p.id = m.main_id) DESC NULLS LAST,
+                       NULLIF(btrim(p.variant_label), '') NULLS FIRST, p.name, p.id) AS member_ids,
              COUNT(*)::int AS variant_count,
+             MAX(m.main_id) AS main_id,
              MIN(p.price) AS min_price, MAX(p.price) AS max_price
       FROM product_families f
       JOIN products p ON p.family_id = f.id
+      LEFT JOIN (${sql.unsafe(mains)}) m ON m.family_id = f.id
       WHERE f.id IN ${sql(ids)}
       GROUP BY f.id, f.name, f.store`
     for (const r of famRows) {
@@ -424,6 +448,7 @@ export async function getProductsPaginated(opts: {
         store: r.store as string,
         memberIds: (r.member_ids as number[]).map(Number),
         variantCount: r.variant_count as number,
+        mainId: r.main_id == null ? null : Number(r.main_id),
         minPrice: Number(r.min_price) || 0,
         maxPrice: Number(r.max_price) || 0,
       }
@@ -500,19 +525,39 @@ export async function addProduct(data: {
   return { id: row.id }
 }
 
-/** Puts a just-created product into the family of `sourceId`, with a label. A source
- *  outside any family leaves the product alone. */
+/** Puts a just-created product into the family of `sourceId`, making that family if the
+ *  source has none. A product in another store than its source is left alone: variants
+ *  share a store. Run inside a transaction. */
 export async function addProductToFamilyOf(
   productId: number,
   sourceId: number,
   label: string | null,
   db: DBExecutor = sql,
 ): Promise<void> {
+  const [child] = await db<{ name: string; store: string }[]>`
+    SELECT name, store FROM products WHERE id = ${productId}`
+  if (!child) return
+  const [source] = await db<{ name: string; store: string }[]>`
+    SELECT name, store FROM products WHERE id = ${sourceId}`
+  // A source that is gone is left to ensureFamilyFor to refuse.
+  if (source && source.store.trim() !== child.store.trim()) return
+
+  const familyId = await ensureFamilyFor(sourceId, db, child.name)
+  // The new product may be the plain one the source is a colour of. It is then the main
+  // member and takes no label, unless the family already has one.
+  let isMain = false
+  if (!label?.trim() && labelFromName(child.name, source.name) !== null) {
+    const others = familyMainSql(`p.family_id = ${Number(familyId)} AND p.id <> ${Number(productId)}`)
+    const [main] = await db`SELECT main_id FROM (${db.unsafe(others)}) m WHERE main_id IS NOT NULL`
+    isMain = !main
+  }
+  const [family] = await db<{ name: string }[]>`
+    SELECT name FROM product_families WHERE id = ${familyId}`
+  const variantLabel = isMain ? null : variantLabelFor(source.name, family.name, child.name, label)
   await db`
     UPDATE products
-       SET family_id = src.family_id, variant_label = ${label?.trim() || null}, updated_at = NOW()
-      FROM products src
-     WHERE products.id = ${productId} AND src.id = ${sourceId} AND src.family_id IS NOT NULL
+       SET family_id = ${familyId}, variant_label = ${variantLabel}, updated_at = NOW()
+     WHERE id = ${productId}
   `
 }
 
