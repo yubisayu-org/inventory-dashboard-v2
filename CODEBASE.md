@@ -388,6 +388,31 @@ Rules:
 - Public roles (`invoice_reader`, `catalogue_public`) have column-level
   grants, so the new columns stay invisible to them.
 
+**Main member and auto-linking** (no migration):
+
+- A family's **main** member is the single member whose `variant_label` is
+  NULL or blank (`NULLIF(btrim(variant_label), '')`): the plain product, meaning
+  "colour decided later". Zero or several blank members → no main. Members are
+  listed main first.
+- When a family has a main among the page's rows, the family row *is* that
+  product: its price and figures, its edit modal on click, its Active / Copy /
+  Duplicate; the expansion lists the other members. Price and figure sorts
+  place the family by the main's value; id / created / updated / name / store
+  sorts keep MIN / MAX over the members.
+- **Duplicate as variant** (staff, List Order, `duplicateProductAsVariant`) and
+  owner add-variant (Order Requests, `addProductToFamilyOf`) call
+  `ensureFamilyFor(source)` (`lib/db/product-families.ts`): a source without a
+  family gets one named after it (or after its plain parent `P` when it is
+  `P - something` and `P` exists in the store), and the new product joins it.
+  Its label is never blank: typed → derived from the name
+  (`lib/family-labels.ts`, separators `- – — / | :`) → full name. Owner
+  add-variant links only within the same store.
+- **Find variants** (owner, Products page): `matchVariantGroups`
+  (`lib/variant-matcher.ts`) proposes `X` + `X<sep>rest` groups per store;
+  `GET/POST /api/sheets/product-families/suggestions` lists and applies them.
+  Apply re-derives every group from the database (client sends only ids), one
+  savepoint per group, ≤ 200 groups per POST; the dialog sends 50 at a time.
+
 ---
 
 ## Environment Variables
