@@ -377,7 +377,7 @@ export async function getProductsPaginated(opts: {
     packingFee: "p.packing_fee", cost: "p.cost", profitFixed: "p.profit_fixed",
     createdAt: "p.created_at", updatedAt: "p.updated_at",
   }
-  const sortCol = (opts.sortKey && SORT_COLUMNS[opts.sortKey]) || "p.id"
+  const sortCol = opts.sortKey && Object.hasOwn(SORT_COLUMNS, opts.sortKey) ? SORT_COLUMNS[opts.sortKey] : "p.id"
   const sortDir = opts.sortDir === "asc" ? "ASC" : "DESC"
   // A group sorts by its lowest value going up and its highest going down, so a family sits
   // where its best-placed member would; MIN(p.id) breaks ties so paging stays stable.

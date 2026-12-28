@@ -236,3 +236,10 @@ test("buildProductWhere numbers its params from $1", () => {
   assert.match(where, /\$1/)
   assert.match(where, /\$2/)
 })
+
+test("a sort key that is only an object property falls back to the default", async () => {
+  const ids = async (sortKey?: string) =>
+    (await getProductsPaginated({ page: 1, pageSize: 25, store: STORE, sortKey })).rows.map((x) => x.id)
+  const byDefault = await ids()
+  for (const key of ["constructor", "toString", "__proto__"]) assert.deepEqual(await ids(key), byDefault, key)
+})
