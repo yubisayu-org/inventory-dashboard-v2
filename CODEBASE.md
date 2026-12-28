@@ -405,9 +405,13 @@ Rules:
   sorts keep MIN / MAX over the members.
 - **Duplicate as variant** (staff, List Order, `duplicateProductAsVariant`) and
   owner add-variant (Order Requests, `addProductToFamilyOf`) call
-  `ensureFamilyFor(source)` (`lib/db/product-families.ts`): a source without a
-  family gets one named after it (or after its plain parent `P` when it is
-  `P - something` and `P` exists in the store), and the new product joins it.
+  `ensureFamilyFor(source, newName)` (`lib/db/product-families.ts`): a source
+  without a family joins its plain parent `P`'s when it is `P - something` and
+  `P` exists in the store. `P` is passed over as a brand when it is named like
+  the store or has more than 8 `P<sep>…` products. With no parent, a source and
+  new name sharing a `X<sep>` prefix make family `X` (source labelled, no main),
+  unless `X` is the store's name; otherwise the family is named after the source,
+  which is its main. The new product joins it.
   Its label is never blank: typed → derived from the name
   (`lib/family-labels.ts`, separators `- – — / | :`) → full name. Owner
   add-variant links only within the same store.

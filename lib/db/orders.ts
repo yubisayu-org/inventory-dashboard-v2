@@ -1568,8 +1568,8 @@ export async function deleteExcessRow(rowNumber: number, db: DBExecutor = sql): 
  * deliberate: same inputs, same answer, and no chance of the two drifting if a
  * rate moves between the two calls.
  *
- * The copy and its source end up in one family: a source with none gets one
- * named after it, so run this inside a transaction.
+ * The copy and its source end up in one family (made by ensureFamilyFor if the
+ * source has none), so run this inside a transaction.
  */
 export async function duplicateProductAsVariant(
   fromProductId: number,
@@ -1580,7 +1580,7 @@ export async function duplicateProductAsVariant(
   const wanted = name.trim()
   if (!wanted) throw new Error("A name is required")
 
-  const familyId = await ensureFamilyFor(fromProductId, db)
+  const familyId = await ensureFamilyFor(fromProductId, db, wanted)
   const [source] = await db<{ name: string }[]>`
     SELECT name FROM products WHERE id = ${fromProductId}`
   const [family] = await db<{ name: string }[]>`

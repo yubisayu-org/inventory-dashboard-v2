@@ -1,7 +1,8 @@
 import type postgres from "postgres"
 import sql from "../db-pool"
 import type { DBExecutor } from "./actor"
-import { labelFromName } from "../family-labels"
+import { labelFromName, suggestFamily } from "../family-labels"
+import { isVariantNameSql } from "./family-main"
 import { matchVariantGroups, type MatchInput, type VariantGroup } from "../variant-matcher"
 
 export class FamilyError extends Error {}
@@ -23,47 +24,103 @@ export async function dropFamilyIfEmpty(familyId: number | null, db: DBExecutor)
   `
 }
 
+/** A "plain product" with more variant names under it than this is more likely a brand. */
+const MAX_PULLED_VARIANTS = 8
+
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+
+/**
+ * The plain product a variant-named product belongs under: the shortest (outermost) product of
+ * its store that its name extends by a separator. One named like the store, or with too many
+ * names under it, is taken for a brand and passed over.
+ */
+async function plainParentOf(
+  productId: number,
+  name: string,
+  store: string,
+  db: DBExecutor,
+): Promise<{ id: number; name: string } | null> {
+  const prefixes = await db<{ id: number; name: string }[]>`
+    SELECT id, name FROM products
+     WHERE btrim(store) = btrim(${store}) AND id <> ${productId}
+       AND starts_with(lower(${name.trim()}), lower(btrim(name)))
+     ORDER BY length(btrim(name)), id`
+  for (const c of prefixes) {
+    if (labelFromName(c.name, name) === null || sameName(c.name, store)) continue
+    const [{ n }] = await db<{ n: number }[]>`
+      SELECT COUNT(*)::int AS n FROM products child, products parent
+       WHERE parent.id = ${c.id} AND btrim(child.store) = btrim(${store})
+         AND ${db.unsafe(isVariantNameSql("parent.name", "child.name"))}`
+    if (n <= MAX_PULLED_VARIANTS) return c
+  }
+  return null
+}
+
 /**
  * The family of a product, making one when it has none. Run inside a transaction.
  *
  * A product named "<plain><separator><rest>", where the plain product exists in its store,
- * joins the plain product's family labelled `rest` (a label it already has stays). Otherwise
- * the family is named after the product itself and its label is left alone, so it becomes
- * the main member. A family already carrying that name in that store is joined.
+ * joins the plain product's family labelled `rest` (a label it already has stays). With no
+ * plain product, a colour and the variant being added (`newName`) name the family by what
+ * they share: "X - Brown" and "X - Ivory" make family "X". Otherwise the family is named after
+ * the product itself and its label is left alone, so it becomes the main member. A family
+ * already carrying the name in that store is joined.
  */
-export async function ensureFamilyFor(productId: number, db: DBExecutor): Promise<number> {
-  // Locked so two variants added at once cannot each give the source a family.
-  const [p] = await db<{ name: string; store: string; family_id: number | null }[]>`
-    SELECT name, store, family_id FROM products WHERE id = ${productId} FOR UPDATE`
+export async function ensureFamilyFor(
+  productId: number,
+  db: DBExecutor,
+  newName?: string,
+): Promise<number> {
+  const [seen] = await db<{ name: string; store: string; family_id: number | null }[]>`
+    SELECT name, store, family_id FROM products WHERE id = ${productId}`
+  const parent = seen && seen.family_id == null
+    ? await plainParentOf(productId, seen.name, seen.store, db)
+    : null
+
+  // Locked so two variants added at once cannot each give the source a family. The plain
+  // product with it and in id order, as applyVariantGroups locks, so the two cannot deadlock.
+  const ids = parent ? [productId, parent.id] : [productId]
+  const locked = await db<{ id: number; name: string; store: string; family_id: number | null }[]>`
+    SELECT id, name, store, family_id FROM products WHERE id IN ${db(ids)} ORDER BY id FOR UPDATE`
+  const p = locked.find((r) => r.id === productId)
   if (!p) throw new FamilyError("The product this order is on no longer exists")
   if (p.family_id != null) return p.family_id
 
   const name = p.name.trim()
-  const prefixes = await db<{ id: number; name: string }[]>`
-    SELECT id, name FROM products
-     WHERE btrim(store) = btrim(${p.store}) AND id <> ${productId}
-       AND starts_with(lower(${name}), lower(btrim(name)))
-     ORDER BY length(btrim(name)), id`
-  // Shortest first: the outermost plain product, which is nobody's variant itself.
-  const parent = prefixes.find((c) => labelFromName(c.name, name) !== null)
   if (parent) {
     const familyId = await ensureFamilyFor(parent.id, db)
-    await db`
-      UPDATE products
-         SET family_id = ${familyId},
-             variant_label = COALESCE(NULLIF(btrim(variant_label), ''), ${labelFromName(parent.name, name)}),
-             updated_at = NOW()
-       WHERE id = ${productId}`
+    await joinFamily(productId, familyId, labelFromName(parent.name, name), db)
     return familyId
   }
 
+  const shared = newName ? suggestFamily([name, newName]).familyName : ""
+  const label = labelFromName(shared, name)
+  // A shared prefix that is the store's name would be the brand again.
+  const byPrefix = label !== null && labelFromName(shared, newName!) !== null && !sameName(shared, p.store)
+  const familyName = byPrefix ? shared : name
+
   await db`
-    INSERT INTO product_families (name, store) VALUES (${name}, ${p.store})
+    INSERT INTO product_families (name, store) VALUES (${familyName}, ${p.store})
     ON CONFLICT (name, store) DO NOTHING`
   const [f] = await db<{ id: number }[]>`
-    SELECT id FROM product_families WHERE name = ${name} AND store = ${p.store}`
-  await db`UPDATE products SET family_id = ${f.id}, updated_at = NOW() WHERE id = ${productId}`
+    SELECT id FROM product_families WHERE name = ${familyName} AND store = ${p.store}`
+  await joinFamily(productId, f.id, byPrefix ? label : null, db)
   return f.id
+}
+
+/** A label the product already has stays. */
+async function joinFamily(
+  productId: number,
+  familyId: number,
+  label: string | null,
+  db: DBExecutor,
+): Promise<void> {
+  await db`
+    UPDATE products
+       SET family_id = ${familyId},
+           variant_label = COALESCE(NULLIF(btrim(variant_label), ''), ${label}),
+           updated_at = NOW()
+     WHERE id = ${productId}`
 }
 
 export async function linkAsVariants(

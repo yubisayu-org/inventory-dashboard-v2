@@ -238,9 +238,11 @@ test("with no plain product in the store, the colour heads the family", async ()
   await mk("lone", "UNIQLO")
   const brown = await mk("lone - Brown")
   const made = await dup(brown, "lone - Ivory")
-  const [fam] = await familiesNamed("lone - Brown")
-  assert.deepEqual({ ...(await row(brown)) }, { family_id: fam.id, variant_label: null })
+  const [fam] = await familiesNamed("lone")
+  assert.deepEqual({ ...(await row(brown)) }, { family_id: fam.id, variant_label: "Brown" })
   assert.deepEqual({ ...(await row(made.id)) }, { family_id: fam.id, variant_label: "Ivory" })
+  const r = await getProductsPaginated({ page: 1, pageSize: 25, search: `${TAG} lone -` })
+  assert.equal(r.families[fam.id].mainId, null)
 })
 
 test("adding the plain product from a colour makes the new product main", async () => {
@@ -275,4 +277,72 @@ test("adding the plain product takes no label beside an unlabelled colour", asyn
   const plain = await mk("beside")
   await sql.begin((tx) => addProductToFamilyOf(plain, brown, null, tx))
   assert.deepEqual({ ...(await row(plain)) }, { family_id: fam.id, variant_label: null })
+})
+
+test("a shared prefix without a separator does not name the family", async () => {
+  const src = await mk("shared Brown")
+  const made = await dup(src, "shared Ivory")
+  const [fam] = await familiesNamed("shared Brown")
+  assert.deepEqual({ ...(await row(src)) }, { family_id: fam.id, variant_label: null })
+  assert.equal((await row(made.id)).variant_label, "Ivory")
+})
+
+// A store that is its own brand-like "parent": both named with the tag so cleanup finds them.
+test("a plain product named like its store is not pulled in", async () => {
+  const store = `${TAG} Brand`
+  const brand = await mk("brand", store)
+  const src = await mk("brand - Pen", store)
+  const made = await dup(src, "brand - Pen Blue")
+  assert.equal((await row(brand)).family_id, null)
+  const [fam] = await familiesNamed("brand - Pen")
+  assert.deepEqual({ ...(await row(src)) }, { family_id: fam.id, variant_label: null })
+  assert.equal((await row(made.id)).family_id, fam.id)
+  // Nor is a family named after the store made out of the shared prefix.
+  const other = await mk("brand - Cap", store)
+  await dup(other, "brand - Mug")
+  assert.equal((await familiesNamed("brand")).length, 0)
+  assert.equal((await row(brand)).family_id, null)
+})
+
+test("a plain product with more than 8 names under it is not pulled in", async () => {
+  const range = await mk("range")
+  const ids: number[] = []
+  for (let i = 0; i < 9; i++) ids.push(await mk(`range - ${i}`))
+  await dup(ids[0], "range - 0 Blue")
+  assert.equal((await row(range)).family_id, null)
+  assert.equal((await familiesNamed("range")).length, 0)
+  const [fam] = await familiesNamed("range - 0")
+  assert.equal((await row(ids[0])).family_id, fam.id)
+})
+
+test("a plain product with exactly 8 names under it is still pulled in", async () => {
+  const eight = await mk("eight")
+  const ids: number[] = []
+  for (let i = 0; i < 8; i++) ids.push(await mk(`eight - ${i}`))
+  await dup(ids[0], "eight - Blue")
+  const [fam] = await familiesNamed("eight")
+  assert.equal((await row(eight)).family_id, fam.id)
+  assert.equal((await row(ids[0])).family_id, fam.id)
+})
+
+test("a duplicate waiting on the plain product holds nothing a linker needs", async () => {
+  const plain = await mk("lock")
+  const red = await mk("lock - Red")
+  let release = () => {}
+  const held = new Promise<void>((r) => { release = r })
+  let locked = () => {}
+  const isLocked = new Promise<void>((r) => { locked = r })
+  // Like applyVariantGroups: rows locked in id order, the plain product first.
+  const linker = sql.begin(async (tx) => {
+    await tx`SELECT id FROM products WHERE id = ${plain} FOR UPDATE`
+    locked()
+    await held
+    await tx`SELECT id FROM products WHERE id = ${red} FOR UPDATE`
+  })
+  await isLocked
+  const duplicate = dup(red, "lock - Blue")
+  await new Promise((r) => setTimeout(r, 300))
+  release()
+  await Promise.all([linker, duplicate])
+  assert.equal((await row(red)).family_id, (await row(plain)).family_id)
 })

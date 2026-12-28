@@ -542,7 +542,7 @@ export async function addProductToFamilyOf(
   // A source that is gone is left to ensureFamilyFor to refuse.
   if (source && source.store.trim() !== child.store.trim()) return
 
-  const familyId = await ensureFamilyFor(sourceId, db)
+  const familyId = await ensureFamilyFor(sourceId, db, child.name)
   // The new product may be the plain one the source is a colour of. It is then the main
   // member and takes no label, unless the family already has one.
   let isMain = false
