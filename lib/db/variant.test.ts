@@ -179,3 +179,75 @@ test("the main product is listed first in its family", async () => {
   assert.deepEqual(r.rows.map((x) => x.id), [main, blank, amber])
   assert.deepEqual(r.families[fam.id].memberIds, [main, blank, amber])
 })
+
+test("add-variant into another store leaves both products unlinked", async () => {
+  const src = await mk("elsewhere")
+  const child = await mk("elsewhere - Red", "UNIQLO")
+  await sql.begin((tx) => addProductToFamilyOf(child, src, "Red", tx))
+  assert.deepEqual({ ...(await row(src)) }, { family_id: null, variant_label: null })
+  assert.deepEqual({ ...(await row(child)) }, { family_id: null, variant_label: null })
+  assert.equal((await familiesNamed("elsewhere")).length, 0)
+})
+
+test("a store that differs only by stray spaces is the same store", async () => {
+  const src = await mk("spaced")
+  const child = await mk("spaced - Red", "MUJI ")
+  await sql.begin((tx) => addProductToFamilyOf(child, src, null, tx))
+  assert.equal((await row(child)).family_id, (await row(src)).family_id)
+  assert.notEqual((await row(child)).family_id, null)
+})
+
+test("a name without a separator still gets a label", async () => {
+  const src = await mk("nosep")
+  assert.equal((await row((await dup(src, "nosep Black")).id)).variant_label, "Black")
+  assert.equal((await row((await dup(src, "holdall")).id)).variant_label, "holdall")
+})
+
+test("duplicating a colour joins it under the plain product", async () => {
+  const plain = await mk("moon")
+  const brown = await mk("moon - Brown")
+  const made = await dup(brown, "moon - Ivory")
+  const [fam, ...more] = await familiesNamed("moon")
+  assert.equal(more.length, 0)
+  assert.equal((await familiesNamed("moon - Brown")).length, 0)
+  assert.deepEqual({ ...(await row(plain)) }, { family_id: fam.id, variant_label: null })
+  assert.deepEqual({ ...(await row(brown)) }, { family_id: fam.id, variant_label: "Brown" })
+  assert.deepEqual({ ...(await row(made.id)) }, { family_id: fam.id, variant_label: "Ivory" })
+})
+
+test("a colour's own label is kept when it joins the plain product", async () => {
+  await mk("kept")
+  const brown = await mk("KEPT - Brown")
+  await setVariantLabel(brown, "Cocoa", sql)
+  await dup(brown, "kept - Ivory")
+  assert.equal((await row(brown)).variant_label, "Cocoa")
+})
+
+test("the outermost plain product is the parent", async () => {
+  const plain = await mk("nest")
+  const mid = await mk("nest - Mini")
+  const leaf = await mk("nest - Mini - Red")
+  await dup(leaf, "nest - Mini - Blue")
+  const [fam] = await familiesNamed("nest")
+  assert.deepEqual({ ...(await row(plain)) }, { family_id: fam.id, variant_label: null })
+  assert.deepEqual({ ...(await row(leaf)) }, { family_id: fam.id, variant_label: "Mini - Red" })
+  assert.equal((await row(mid)).family_id, null)
+})
+
+test("with no plain product in the store, the colour heads the family", async () => {
+  await mk("lone", "UNIQLO")
+  const brown = await mk("lone - Brown")
+  const made = await dup(brown, "lone - Ivory")
+  const [fam] = await familiesNamed("lone - Brown")
+  assert.deepEqual({ ...(await row(brown)) }, { family_id: fam.id, variant_label: null })
+  assert.deepEqual({ ...(await row(made.id)) }, { family_id: fam.id, variant_label: "Ivory" })
+})
+
+test("adding the plain product from a colour makes the new product main", async () => {
+  const brown = await mk("late - Brown")
+  const plain = await mk("late")
+  await sql.begin((tx) => addProductToFamilyOf(plain, brown, null, tx))
+  const [fam] = await familiesNamed("late")
+  assert.deepEqual({ ...(await row(plain)) }, { family_id: fam.id, variant_label: null })
+  assert.deepEqual({ ...(await row(brown)) }, { family_id: fam.id, variant_label: "Brown" })
+})

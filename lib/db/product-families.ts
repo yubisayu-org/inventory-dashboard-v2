@@ -1,4 +1,5 @@
 import type { DBExecutor } from "./actor"
+import { labelFromName } from "../family-labels"
 
 export class FamilyError extends Error {}
 
@@ -20,9 +21,12 @@ export async function dropFamilyIfEmpty(familyId: number | null, db: DBExecutor)
 }
 
 /**
- * The family of a product, making one named after it (in its store) when it has none.
- * The product's label is left alone, so a plain product becomes the family's main member.
- * A family already carrying that name in that store is joined. Run inside a transaction.
+ * The family of a product, making one when it has none. Run inside a transaction.
+ *
+ * A product named "<plain><separator><rest>", where the plain product exists in its store,
+ * joins the plain product's family labelled `rest` (a label it already has stays). Otherwise
+ * the family is named after the product itself and its label is left alone, so it becomes
+ * the main member. A family already carrying that name in that store is joined.
  */
 export async function ensureFamilyFor(productId: number, db: DBExecutor): Promise<number> {
   // Locked so two variants added at once cannot each give the source a family.
@@ -32,6 +36,24 @@ export async function ensureFamilyFor(productId: number, db: DBExecutor): Promis
   if (p.family_id != null) return p.family_id
 
   const name = p.name.trim()
+  const prefixes = await db<{ id: number; name: string }[]>`
+    SELECT id, name FROM products
+     WHERE btrim(store) = btrim(${p.store}) AND id <> ${productId}
+       AND starts_with(lower(${name}), lower(btrim(name)))
+     ORDER BY length(btrim(name)), id`
+  // Shortest first: the outermost plain product, which is nobody's variant itself.
+  const parent = prefixes.find((c) => labelFromName(c.name, name) !== null)
+  if (parent) {
+    const familyId = await ensureFamilyFor(parent.id, db)
+    await db`
+      UPDATE products
+         SET family_id = ${familyId},
+             variant_label = COALESCE(NULLIF(btrim(variant_label), ''), ${labelFromName(parent.name, name)}),
+             updated_at = NOW()
+       WHERE id = ${productId}`
+    return familyId
+  }
+
   await db`
     INSERT INTO product_families (name, store) VALUES (${name}, ${p.store})
     ON CONFLICT (name, store) DO NOTHING`

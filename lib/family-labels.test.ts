@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { labelFromName, suggestFamily } from "./family-labels"
+import { labelFromName, suggestFamily, variantLabelFor } from "./family-labels"
 
 test("the shared leading words become the family name", () => {
   assert.deepEqual(suggestFamily(["Le Pliage Medium Black", "Le Pliage Medium Navy"]), {
@@ -52,4 +52,20 @@ test("labelFromName gives null without a separator or a remainder", () => {
   assert.equal(labelFromName("Bag", "Bag"), null)
   assert.equal(labelFromName("Bag", "Bag - "), null)
   assert.equal(labelFromName("Bag", "Backpack - Red"), null)
+})
+
+test("the family name loses a trailing separator", () => {
+  assert.deepEqual(suggestFamily(["X - Brown", "X - Ivory"]), {
+    familyName: "X",
+    labels: ["Brown", "Ivory"],
+  })
+})
+
+test("a new variant's label is never blank", () => {
+  assert.equal(variantLabelFor("X", "X - Black", " Onyx "), "Onyx")
+  assert.equal(variantLabelFor("X", "X - Black", null), "Black")
+  assert.equal(variantLabelFor("X", "X Black", ""), "Black")
+  assert.equal(variantLabelFor("X - Brown", "X - Ivory", null), "Ivory")
+  assert.equal(variantLabelFor("Tote", "Weekender", null), "Weekender")
+  assert.equal(variantLabelFor("Tote", " tote ", null), "tote")
 })

@@ -2,7 +2,7 @@ import sql from "../db-pool"
 import { tsToString } from "./helpers"
 import type { DBExecutor } from "./actor"
 import { dropFamilyIfEmpty, ensureFamilyFor } from "./product-families"
-import { labelFromName } from "../family-labels"
+import { labelFromName, variantLabelFor } from "../family-labels"
 import type {
   ProductRow, ProductIndoRow, CountryRow, WarehouseRow, KursTierRow, TierFeeBracketRow,
 } from "./types"
@@ -502,20 +502,34 @@ export async function addProduct(data: {
 }
 
 /** Puts a just-created product into the family of `sourceId`, making that family if the
- *  source has none. A blank label is read from the name. Run inside a transaction. */
+ *  source has none. A product in another store than its source is left alone: variants
+ *  share a store. Run inside a transaction. */
 export async function addProductToFamilyOf(
   productId: number,
   sourceId: number,
   label: string | null,
   db: DBExecutor = sql,
 ): Promise<void> {
+  const [child] = await db<{ name: string; store: string }[]>`
+    SELECT name, store FROM products WHERE id = ${productId}`
+  if (!child) return
+  const [source] = await db<{ name: string; store: string }[]>`
+    SELECT name, store FROM products WHERE id = ${sourceId}`
+  // A source that is gone is left to ensureFamilyFor to refuse.
+  if (source && source.store.trim() !== child.store.trim()) return
+
   const familyId = await ensureFamilyFor(sourceId, db)
-  const [names] = await db<{ source: string; child: string }[]>`
-    SELECT src.name AS source, p.name AS child
-      FROM products src, products p
-     WHERE src.id = ${sourceId} AND p.id = ${productId}`
-  if (!names) return
-  const variantLabel = label?.trim() || labelFromName(names.source, names.child)
+  // The new product may be the plain one the source is a colour of. It is then the main
+  // member and takes no label, unless the family already has one.
+  let isMain = false
+  if (!label?.trim() && labelFromName(child.name, source.name) !== null) {
+    const others = await db`
+      SELECT 1 FROM products
+       WHERE family_id = ${familyId} AND id <> ${productId}
+         AND NULLIF(btrim(variant_label), '') IS NULL`
+    isMain = others.length === 0
+  }
+  const variantLabel = isMain ? null : variantLabelFor(source.name, child.name, label)
   await db`
     UPDATE products
        SET family_id = ${familyId}, variant_label = ${variantLabel}, updated_at = NOW()

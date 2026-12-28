@@ -3,7 +3,7 @@ import { tsToString, normalizeCustomer } from "./helpers"
 import { fetchPaidStatusMap, compareOrderPriority } from "./shopping-list"
 import type { DBExecutor } from "./actor"
 import { ensureFamilyFor } from "./product-families"
-import { labelFromName } from "../family-labels"
+import { variantLabelFor } from "../family-labels"
 import type { SheetOptions, ItemOption, OrderRow, FormRow, ExcessRow, ExcessReason, PurchaseUpdate, ArriveUpdate, DispatchUpdate, ExcessDispatchUpdate, ExcessArriveUpdate } from "./types"
 
 // ─── Options ────────────────────────────────────────────────────────────────
@@ -1583,7 +1583,7 @@ export async function duplicateProductAsVariant(
   const familyId = await ensureFamilyFor(fromProductId, db)
   const [source] = await db<{ name: string }[]>`
     SELECT name FROM products WHERE id = ${fromProductId}`
-  const label = variantLabel?.trim() || labelFromName(source.name, wanted)
+  const label = variantLabelFor(source.name, wanted, variantLabel)
 
   const [row] = (await db`
     INSERT INTO products (
