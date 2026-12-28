@@ -2,7 +2,8 @@ import { test, before, after } from "node:test"
 import assert from "node:assert/strict"
 import sql from "../db-pool"
 import { duplicateProductAsVariant } from "./orders"
-import { addProductToFamilyOf } from "./catalog"
+import { addProductToFamilyOf, getProductsPaginated } from "./catalog"
+import { linkAsVariants, setVariantLabel } from "./product-families"
 
 const TAG = "varianttest"
 let sourceId = 0
@@ -70,28 +71,111 @@ test("a variant of a family member joins the family with its label", async () =>
   assert.equal(copy.variant_label, "Navy")
 })
 
-test("a variant of an unlinked product stays unlinked", async () => {
-  const made = await duplicateProductAsVariant(sourceId, `${TAG} plain copy`, sql, "Navy")
-  const [copy] = await sql`SELECT family_id, variant_label FROM products WHERE id = ${made.id}`
-  assert.equal(copy.family_id, null)
-  assert.equal(copy.variant_label, "Navy")
+async function mk(name: string, store = "MUJI"): Promise<number> {
+  const [p] = await sql<{ id: number }[]>`
+    INSERT INTO products (name, store, price) VALUES (${`${TAG} ${name}`}, ${store}, 1000)
+    RETURNING id`
+  return p.id
+}
+const row = async (id: number) =>
+  (await sql`SELECT family_id, variant_label FROM products WHERE id = ${id}`)[0]
+const familiesNamed = (name: string) =>
+  sql`SELECT id, store FROM product_families WHERE name = ${`${TAG} ${name}`}`
+const dup = (from: number, name: string, label: string | null = null) =>
+  sql.begin((tx) => duplicateProductAsVariant(from, `${TAG} ${name}`, tx, label))
+
+test("duplicating an unlinked product makes a family with the source as main", async () => {
+  const src = await mk("bag")
+  const made = await dup(src, "bag - Brown")
+  const [fam, ...more] = await familiesNamed("bag")
+  assert.equal(more.length, 0)
+  assert.equal(fam.store, "MUJI")
+  assert.deepEqual({ ...(await row(src)) }, { family_id: fam.id, variant_label: null })
+  assert.deepEqual({ ...(await row(made.id)) }, { family_id: fam.id, variant_label: "Brown" })
 })
 
-test("addProductToFamilyOf joins the named product's family, or does nothing", async () => {
+test("a typed label wins over the one in the name", async () => {
+  const src = await mk("typed")
+  const made = await dup(src, "typed - Brown", " Cocoa ")
+  assert.equal((await row(made.id)).variant_label, "Cocoa")
+})
+
+test("a second duplicate of the same plain product joins the same family", async () => {
+  const src = await mk("twice")
+  const a = await dup(src, "twice - Black")
+  const b = await dup(src, "twice - Ivory")
+  assert.equal((await familiesNamed("twice")).length, 1)
+  assert.equal((await row(b.id)).family_id, (await row(a.id)).family_id)
+})
+
+test("a family already named like the source is joined, not duplicated", async () => {
+  const [fam] = await sql<{ id: number }[]>`
+    INSERT INTO product_families (name, store) VALUES (${`${TAG} taken`}, 'MUJI') RETURNING id`
+  const src = await mk("taken")
+  const made = await dup(src, "taken - Red")
+  assert.equal((await familiesNamed("taken")).length, 1)
+  assert.equal((await row(src)).family_id, fam.id)
+  assert.equal((await row(made.id)).family_id, fam.id)
+})
+
+test("a duplicate that fails leaves no family behind", async () => {
+  const src = await mk("rollback")
+  await mk("rollback - Red")
+  await assert.rejects(() => dup(src, "rollback - Red"), /duplicate key|unique/i)
+  assert.equal((await familiesNamed("rollback")).length, 0)
+  assert.equal((await row(src)).family_id, null)
+})
+
+test("addProductToFamilyOf joins the source's family, making one if it has none", async () => {
   const [fam] = await sql<{ id: number }[]>`
     INSERT INTO product_families (name, store) VALUES (${`${TAG} family two`}, 'MUJI') RETURNING id`
   const [member] = await sql<{ id: number }[]>`
     INSERT INTO products (name, store, price, family_id, variant_label)
     VALUES (${`${TAG} member two`}, 'MUJI', 1000, ${fam.id}, 'Black') RETURNING id`
-  const [a] = await sql<{ id: number }[]>`
-    INSERT INTO products (name, store, price) VALUES (${`${TAG} joiner`}, 'MUJI', 1000) RETURNING id`
-  const [b] = await sql<{ id: number }[]>`
-    INSERT INTO products (name, store, price) VALUES (${`${TAG} loner`}, 'MUJI', 1000) RETURNING id`
-  await addProductToFamilyOf(a.id, member.id, " Red ", sql)
-  await addProductToFamilyOf(b.id, sourceId, "Red", sql)
-  const [ra] = await sql`SELECT family_id, variant_label FROM products WHERE id = ${a.id}`
-  const [rb] = await sql`SELECT family_id, variant_label FROM products WHERE id = ${b.id}`
-  assert.equal(ra.family_id, fam.id)
-  assert.equal(ra.variant_label, "Red")
-  assert.equal(rb.family_id, null)
+  const joiner = await mk("joiner")
+  await sql.begin((tx) => addProductToFamilyOf(joiner, member.id, " Red ", tx))
+  assert.deepEqual({ ...(await row(joiner)) }, { family_id: fam.id, variant_label: "Red" })
+
+  const src = await mk("plain")
+  const child = await mk("plain | L")
+  await sql.begin((tx) => addProductToFamilyOf(child, src, "  ", tx))
+  const [made] = await familiesNamed("plain")
+  assert.deepEqual({ ...(await row(src)) }, { family_id: made.id, variant_label: null })
+  assert.deepEqual({ ...(await row(child)) }, { family_id: made.id, variant_label: "L" })
+})
+
+test("addProductToFamilyOf refuses a source that is gone", async () => {
+  const child = await mk("no source")
+  await assert.rejects(
+    () => sql.begin((tx) => addProductToFamilyOf(child, 2_000_000_000, "Red", tx)),
+    /no longer exists/,
+  )
+})
+
+test("blank labels are stored as NULL", async () => {
+  const a = await mk("blank a"), b = await mk("blank b")
+  await sql.begin((tx) => linkAsVariants(
+    { name: `${TAG} blank`, members: [{ id: a, label: "  " }, { id: b, label: " B " }] }, tx))
+  assert.equal((await row(a)).variant_label, null)
+  assert.equal((await row(b)).variant_label, "B")
+  await setVariantLabel(b, "  ", sql)
+  assert.equal((await row(b)).variant_label, null)
+})
+
+test("the main product is listed first in its family", async () => {
+  const [fam] = await sql<{ id: number }[]>`
+    INSERT INTO product_families (name, store) VALUES (${`${TAG} order`}, ${`${TAG}-order`}) RETURNING id`
+  const add = async (name: string, label: string | null) => {
+    const [p] = await sql<{ id: number }[]>`
+      INSERT INTO products (name, store, price, family_id, variant_label)
+      VALUES (${`${TAG} order ${name}`}, ${`${TAG}-order`}, 1000, ${fam.id}, ${label}) RETURNING id`
+    return p.id
+  }
+  const amber = await add("a", "Amber")
+  const main = await add("z", null)
+  // Labels saved as '' before blanks were stored as NULL are main too.
+  const blank = await add("zz", " ")
+  const r = await getProductsPaginated({ page: 1, pageSize: 25, store: `${TAG}-order` })
+  assert.deepEqual(r.rows.map((x) => x.id), [main, blank, amber])
+  assert.deepEqual(r.families[fam.id].memberIds, [main, blank, amber])
 })

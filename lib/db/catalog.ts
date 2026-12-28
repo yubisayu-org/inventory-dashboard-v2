@@ -1,7 +1,8 @@
 import sql from "../db-pool"
 import { tsToString } from "./helpers"
 import type { DBExecutor } from "./actor"
-import { dropFamilyIfEmpty } from "./product-families"
+import { dropFamilyIfEmpty, ensureFamilyFor } from "./product-families"
+import { labelFromName } from "../family-labels"
 import type {
   ProductRow, ProductIndoRow, CountryRow, WarehouseRow, KursTierRow, TierFeeBracketRow,
 } from "./types"
@@ -399,7 +400,7 @@ export async function getProductsPaginated(opts: {
      JOIN page_groups g ON g.gk = m.gk
      JOIN products p ON p.id = m.id
      LEFT JOIN countries c ON c.id = p.country_id
-     ORDER BY g.rn, p.variant_label NULLS LAST, p.name, p.id`,
+     ORDER BY g.rn, NULLIF(btrim(p.variant_label), '') NULLS FIRST, p.name, p.id`,
     params,
   )
 
@@ -410,7 +411,7 @@ export async function getProductsPaginated(opts: {
     if (ids.length === 0) return families
     const famRows = await sql`
       SELECT f.id, f.name, f.store,
-             array_agg(p.id ORDER BY p.variant_label NULLS LAST, p.name, p.id) AS member_ids,
+             array_agg(p.id ORDER BY NULLIF(btrim(p.variant_label), '') NULLS FIRST, p.name, p.id) AS member_ids,
              COUNT(*)::int AS variant_count,
              MIN(p.price) AS min_price, MAX(p.price) AS max_price
       FROM product_families f
@@ -500,19 +501,25 @@ export async function addProduct(data: {
   return { id: row.id }
 }
 
-/** Puts a just-created product into the family of `sourceId`, with a label. A source
- *  outside any family leaves the product alone. */
+/** Puts a just-created product into the family of `sourceId`, making that family if the
+ *  source has none. A blank label is read from the name. Run inside a transaction. */
 export async function addProductToFamilyOf(
   productId: number,
   sourceId: number,
   label: string | null,
   db: DBExecutor = sql,
 ): Promise<void> {
+  const familyId = await ensureFamilyFor(sourceId, db)
+  const [names] = await db<{ source: string; child: string }[]>`
+    SELECT src.name AS source, p.name AS child
+      FROM products src, products p
+     WHERE src.id = ${sourceId} AND p.id = ${productId}`
+  if (!names) return
+  const variantLabel = label?.trim() || labelFromName(names.source, names.child)
   await db`
     UPDATE products
-       SET family_id = src.family_id, variant_label = ${label?.trim() || null}, updated_at = NOW()
-      FROM products src
-     WHERE products.id = ${productId} AND src.id = ${sourceId} AND src.family_id IS NOT NULL
+       SET family_id = ${familyId}, variant_label = ${variantLabel}, updated_at = NOW()
+     WHERE id = ${productId}
   `
 }
 

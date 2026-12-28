@@ -19,6 +19,28 @@ export async function dropFamilyIfEmpty(familyId: number | null, db: DBExecutor)
   `
 }
 
+/**
+ * The family of a product, making one named after it (in its store) when it has none.
+ * The product's label is left alone, so a plain product becomes the family's main member.
+ * A family already carrying that name in that store is joined. Run inside a transaction.
+ */
+export async function ensureFamilyFor(productId: number, db: DBExecutor): Promise<number> {
+  // Locked so two variants added at once cannot each give the source a family.
+  const [p] = await db<{ name: string; store: string; family_id: number | null }[]>`
+    SELECT name, store, family_id FROM products WHERE id = ${productId} FOR UPDATE`
+  if (!p) throw new FamilyError("The product this order is on no longer exists")
+  if (p.family_id != null) return p.family_id
+
+  const name = p.name.trim()
+  await db`
+    INSERT INTO product_families (name, store) VALUES (${name}, ${p.store})
+    ON CONFLICT (name, store) DO NOTHING`
+  const [f] = await db<{ id: number }[]>`
+    SELECT id FROM product_families WHERE name = ${name} AND store = ${p.store}`
+  await db`UPDATE products SET family_id = ${f.id}, updated_at = NOW() WHERE id = ${productId}`
+  return f.id
+}
+
 export async function linkAsVariants(
   input: { name: string; members: { id: number; label: string }[] },
   db: DBExecutor,
@@ -75,7 +97,7 @@ export async function linkAsVariants(
 
   for (const m of members) {
     await db`
-      UPDATE products SET family_id = ${familyId}, variant_label = ${m.label}, updated_at = NOW()
+      UPDATE products SET family_id = ${familyId}, variant_label = ${m.label.trim() || null}, updated_at = NOW()
       WHERE id = ${m.id}`
   }
   const all = await db<{ id: number }[]>`
@@ -138,5 +160,5 @@ export async function setVariantLabel(
   label: string | null,
   db: DBExecutor,
 ): Promise<void> {
-  await db`UPDATE products SET variant_label = ${label}, updated_at = NOW() WHERE id = ${productId}`
+  await db`UPDATE products SET variant_label = ${label?.trim() || null}, updated_at = NOW() WHERE id = ${productId}`
 }

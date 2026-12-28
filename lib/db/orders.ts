@@ -2,6 +2,8 @@ import sql from "../db-pool"
 import { tsToString, normalizeCustomer } from "./helpers"
 import { fetchPaidStatusMap, compareOrderPriority } from "./shopping-list"
 import type { DBExecutor } from "./actor"
+import { ensureFamilyFor } from "./product-families"
+import { labelFromName } from "../family-labels"
 import type { SheetOptions, ItemOption, OrderRow, FormRow, ExcessRow, ExcessReason, PurchaseUpdate, ArriveUpdate, DispatchUpdate, ExcessDispatchUpdate, ExcessArriveUpdate } from "./types"
 
 // ─── Options ────────────────────────────────────────────────────────────────
@@ -1565,6 +1567,9 @@ export async function deleteExcessRow(rowNumber: number, db: DBExecutor = sql): 
  * as its source does. Copying the stored price rather than recomputing it is
  * deliberate: same inputs, same answer, and no chance of the two drifting if a
  * rate moves between the two calls.
+ *
+ * The copy and its source end up in one family: a source with none gets one
+ * named after it, so run this inside a transaction.
  */
 export async function duplicateProductAsVariant(
   fromProductId: number,
@@ -1573,8 +1578,12 @@ export async function duplicateProductAsVariant(
   variantLabel: string | null = null,
 ): Promise<{ id: number; price: number }> {
   const wanted = name.trim()
-  const label = variantLabel?.trim() || null
   if (!wanted) throw new Error("A name is required")
+
+  const familyId = await ensureFamilyFor(fromProductId, db)
+  const [source] = await db<{ name: string }[]>`
+    SELECT name FROM products WHERE id = ${fromProductId}`
+  const label = variantLabel?.trim() || labelFromName(source.name, wanted)
 
   const [row] = (await db`
     INSERT INTO products (
@@ -1584,7 +1593,7 @@ export async function duplicateProductAsVariant(
     )
     SELECT ${wanted}, store, price, gram, country_id, valas, kurs, cargo_per_kg,
            profit_pct, operational_fee, packing_fee, cost, profit_fixed,
-           is_active, pricing_method, tiered_kurs, flat_fee_mode, family_id, ${label}
+           is_active, pricing_method, tiered_kurs, flat_fee_mode, ${familyId}, ${label}
       FROM products WHERE id = ${fromProductId}
     RETURNING id, price
   `) as unknown as { id: number; price: number }[]
