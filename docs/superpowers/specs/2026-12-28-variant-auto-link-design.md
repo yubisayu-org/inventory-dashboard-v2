@@ -52,9 +52,10 @@ Families shipped on 23 Dec, but:
 
 ## Decisions
 
-- Auto-created family name = source product's trimmed name. If a family with that name already
+- Auto-created family name = source product's trimmed name, or the `X<sep>` prefix the source
+  and new name share when the source is a colour with no usable plain product. If a family with that name already
   exists in that store, the source and new product join it (no error).
-- Main member listed first in a family (`NULLIF(btrim(variant_label),'') NULLS FIRST`, then name, id).
+- Main member listed first in a family, then blank labels, then by label, name, id.
 - Matcher is in-app, not a script run against prod: the owner sees and ticks suggestions.
 - Matcher apply: one request, one transaction, a savepoint per group; a group that fails
   (e.g. family name clash) is reported and skipped, the rest are linked.
