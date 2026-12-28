@@ -1,7 +1,7 @@
 // Suggests families from product names: a plain product "X" and the products named
 // "X<separator><rest>" in the same store. Pure, so it can run over the whole catalogue.
 
-import { labelFromName } from "./family-labels"
+import { labelFromName, LABEL_SEPARATOR } from "./family-labels"
 
 export interface MatchInput {
   id: number
@@ -84,4 +84,30 @@ export function matchVariantGroups(products: MatchInput[]): VariantGroup[] {
   const all = [...groups.values()]
   for (const g of all) g.children.sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id)
   return all.sort((a, b) => a.store.localeCompare(b.store) || a.parentName.localeCompare(b.parentName))
+}
+
+/** More children than this and the "parent" is more likely a brand or a range. */
+export const MANY_VARIANTS = 8
+
+/** Why a suggested group needs a look before it is linked, or null. */
+export function groupRisk(group: VariantGroup): string | null {
+  if (key(group.parentName) === key(group.store)) return "named like the store"
+  const n = group.children.length
+  if (n > MANY_VARIANTS) return `${n} products — check`
+  const cut = group.parentName.trim().length
+  const tight = group.children.some((c) => {
+    const separator = c.name.trim().slice(cut).match(LABEL_SEPARATOR)
+    return separator != null && !/\s/.test(separator[0])
+  })
+  return tight ? "no spaces around the separator" : null
+}
+
+/** The groups that start unticked, by parent id. */
+export function defaultUnticked(groups: VariantGroup[]): Set<number> {
+  return new Set(groups.filter((g) => groupRisk(g) !== null).map((g) => g.parentId))
+}
+
+/** Safe groups first, each half in the order the matcher gave. */
+export function reviewOrder(groups: VariantGroup[]): VariantGroup[] {
+  return [...groups].sort((a, b) => Number(groupRisk(a) !== null) - Number(groupRisk(b) !== null))
 }

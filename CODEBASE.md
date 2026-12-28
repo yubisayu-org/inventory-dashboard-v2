@@ -416,6 +416,8 @@ Rules:
   `GET/POST /api/sheets/product-families/suggestions` lists and applies them.
   Apply re-derives every group from the database (client sends only ids), one
   savepoint per group, ≤ 200 groups per POST; the dialog sends 50 at a time.
+  Doubtful groups (`groupRisk`: parent named like the store, more than 8
+  children, a separator with no spaces) start unticked and are listed last.
 
 ---
 

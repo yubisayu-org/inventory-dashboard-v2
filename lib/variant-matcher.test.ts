@@ -1,6 +1,8 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { matchVariantGroups, type MatchInput } from "./variant-matcher"
+import {
+  matchVariantGroups, groupRisk, defaultUnticked, reviewOrder, type MatchInput, type VariantGroup,
+} from "./variant-matcher"
 
 let nextId = 0
 function p(name: string, extra: Partial<MatchInput> = {}): MatchInput {
@@ -86,4 +88,38 @@ test("9000 products are matched quickly", () => {
   const start = Date.now()
   assert.equal(matchVariantGroups(products).length, 3000)
   assert.ok(Date.now() - start < 1000)
+})
+
+const group = (parentName: string, childNames: string[], store = "MUJI"): VariantGroup => {
+  const products = [p(parentName, { store }), ...childNames.map((n) => p(n, { store }))]
+  return matchVariantGroups(products)[0]
+}
+const colours = (n: number) => Array.from({ length: n }, (_, i) => `Bag - ${i}`)
+
+test("groupRisk: an ordinary group is safe", () => {
+  assert.equal(groupRisk(group("Bag", ["Bag - Red", "Bag: L", "Bag /Tan"])), null)
+  assert.equal(groupRisk(group("Bag", colours(8))), null)
+})
+
+test("groupRisk: a parent named like the store", () => {
+  assert.equal(groupRisk(group("muji ", ["muji - Notebook"], " MUJI")), "named like the store")
+})
+
+test("groupRisk: more than 8 products", () => {
+  assert.equal(groupRisk(group("Bag", colours(9))), "9 products — check")
+})
+
+test("groupRisk: a separator with no space on either side", () => {
+  const reason = "no spaces around the separator"
+  assert.equal(groupRisk(group("Bear", ["Bear - Red", "Bear-Brick"])), reason)
+  assert.equal(groupRisk(group("15", ["15/15 Pro"])), reason)
+})
+
+test("risky groups start unticked and are listed after the safe ones", () => {
+  const groups = [
+    group("Bear", ["Bear-Brick"]), group("Bag", ["Bag - Red"]),
+    group("MUJI", ["MUJI - Pen"]), group("Cap", ["Cap - Red"]),
+  ]
+  assert.deepEqual(reviewOrder(groups).map((g) => g.parentName), ["Bag", "Cap", "Bear", "MUJI"])
+  assert.deepEqual([...defaultUnticked(groups)], [groups[0].parentId, groups[2].parentId])
 })

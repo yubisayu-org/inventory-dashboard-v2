@@ -1,10 +1,10 @@
 "use client"
 
 // "Find variants": the families the product names suggest. The owner unticks what is wrong
-// and links the rest; nothing changes until Link.
+// and links the rest; the doubtful ones start unticked. Nothing changes until Link.
 
 import { useEffect, useState } from "react"
-import type { VariantGroup } from "@/lib/variant-matcher"
+import { groupRisk, defaultUnticked, reviewOrder, type VariantGroup } from "@/lib/variant-matcher"
 import { chunk } from "@/lib/chunk"
 import Button from "@/components/Button"
 import { ModalShell, ErrorBox } from "./FamilyDialogs"
@@ -35,7 +35,8 @@ export default function FindVariantsDialog({ onClose }: {
         const res = await fetch(ENDPOINT, { cache: "no-store", signal: controller.signal })
         const json = await res.json().catch(() => ({}))
         if (!res.ok) throw new Error(json.error ?? "Failed to find variants")
-        setGroups(json.groups)
+        setGroups(reviewOrder(json.groups))
+        setUnticked(defaultUnticked(json.groups))
       } catch (err) {
         if (controller.signal.aborted) return
         setError(err instanceof Error ? err.message : "Failed to find variants")
@@ -46,6 +47,7 @@ export default function FindVariantsDialog({ onClose }: {
   }, [])
 
   const ticked = (groups ?? []).filter((g) => !unticked.has(g.parentId))
+  const needLook = defaultUnticked(groups ?? []).size
   const close = () => { if (!saving) onClose(sent) }
 
   function toggle(parentId: number) {
@@ -95,7 +97,11 @@ export default function FindVariantsDialog({ onClose }: {
     <ModalShell onClose={close} width="md:max-w-2xl">
       <div className="flex items-center justify-between -mx-6 px-6 border-b border-cream-border pb-3 md:mx-0 md:px-0 md:border-b-0 md:pb-0">
         <span className="text-base md:text-sm font-semibold text-foreground">Find variants</span>
-        {groups && !result && <span className="text-xs text-faint">{ticked.length} of {groups.length} ticked</span>}
+        {groups && !result && (
+          <span className="text-xs text-faint">
+            {groups.length} {groups.length === 1 ? "group" : "groups"} · {ticked.length} ticked · {needLook} {needLook === 1 ? "needs" : "need"} a look
+          </span>
+        )}
       </div>
 
       {result ? (
@@ -128,7 +134,9 @@ export default function FindVariantsDialog({ onClose }: {
             <button type="button" disabled={saving} onClick={() => setUnticked(new Set(groups.map((g) => g.parentId)))} className="text-brand font-semibold underline disabled:opacity-50">Select none</button>
           </div>
           <div className="rounded-lg border border-cream-border divide-y divide-cream-border max-h-[50vh] overflow-y-auto shrink-0">
-            {groups.map((g, i) => (
+            {groups.map((g, i) => {
+              const risk = groupRisk(g)
+              return (
               <label key={`${g.parentId}-${i}`} className="flex items-start gap-3 px-3 py-2.5 cursor-pointer">
                 <span className="pt-0.5">
                   <SelectBox
@@ -140,8 +148,9 @@ export default function FindVariantsDialog({ onClose }: {
                 </span>
                 <span className="flex-1 min-w-0 flex flex-col gap-1.5">
                   <span className="text-sm text-muted-strong break-words">
-                    {g.parentName} <span className="text-xs text-faint">· {g.store || "no store"}{g.familyId != null && " · joins its family"}</span>
+                    {g.parentName} <span className="text-xs text-faint">· {g.store || "no store"} · {g.children.length} {g.children.length === 1 ? "variant" : "variants"}{g.familyId != null && " · joins its family"}</span>
                   </span>
+                  {risk && <span className="text-xs text-amber-700">{risk}</span>}
                   <span className="flex flex-wrap gap-1">
                     {g.children.map((c, j) => (
                       <span key={`${c.id}-${j}`} className={`${chipCls} max-w-full truncate`} title={c.name}>{c.label}</span>
@@ -149,7 +158,8 @@ export default function FindVariantsDialog({ onClose }: {
                   </span>
                 </span>
               </label>
-            ))}
+              )
+            })}
           </div>
         </>
       )}
