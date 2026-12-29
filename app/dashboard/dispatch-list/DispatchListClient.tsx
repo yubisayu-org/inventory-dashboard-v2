@@ -11,7 +11,10 @@ import DispatchModal from "./DispatchModal"
 import EventSelect from "@/components/EventSelect"
 import SearchInput from "@/components/SearchInput"
 import SelectionActionBar from "@/components/SelectionActionBar"
-import OverbuyTransitList from "@/components/OverbuyTransitList"
+import StockIcon from "@/components/StockIcon"
+import MarkStageModal from "@/components/MarkStageModal"
+import { groupItems, buildRows, rowKey } from "@/lib/grouped-rows"
+import { stockDispatchRow, mergeStockRows, stockSelKey, isStockKey, splitSelection, type WithStock } from "@/lib/transit-rows"
 import { TRANSIT_COL } from "@/components/transit-columns"
 
 const INPUT_CLASS =
@@ -26,85 +29,22 @@ function computeFill(orders: DispatchListOrder[], quantityDispatched: number) {
   }
 }
 
-// ─── Grouping helpers ───────────────────────────────────────────────────────
+// ─── Rows ───────────────────────────────────────────────────────────────────
 
-function groupItems(items: DispatchListItem[]) {
-  const map = new Map<string, Map<string, DispatchListItem[]>>()
-  for (const item of items) {
-    if (!map.has(item.event)) map.set(item.event, new Map())
-    const storeMap = map.get(item.event)!
-    const key = item.store || "—"
-    if (!storeMap.has(key)) storeMap.set(key, [])
-    storeMap.get(key)!.push(item)
-  }
-  return map
-}
+/**
+ * A line of this list: a customer line, or a spare-stock line carrying its
+ * mark (see lib/transit-rows). Stock is packed into the same boxes as the
+ * orders, so it is listed, searched and ticked alongside them.
+ */
+type Row = WithStock<DispatchListItem>
 
-/** Stable selection key: event + productId (productId repeats across events). */
-function selKey(item: Pick<DispatchListItem, "event" | "productId">): string {
-  return `${item.event}|${item.productId}`
-}
-
-type RowDescriptor =
-  | { type: "event-collapsed"; event: string; totalItems: number }
-  | { type: "store-collapsed"; event: string; store: string; totalItems: number; showEvent: boolean; eventRowSpan?: number }
-  | { type: "item"; item: DispatchListItem; event: string; store: string; showEvent: boolean; showStore: boolean; eventRowSpan?: number; storeRowSpan?: number }
-
-function buildRows(
-  grouped: Map<string, Map<string, DispatchListItem[]>>,
-  collapsedEvents: Set<string>,
-  collapsedStores: Set<string>,
-): RowDescriptor[] {
-  const rows: RowDescriptor[] = []
-
-  for (const [event, storeMap] of grouped) {
-    if (collapsedEvents.has(event)) {
-      const totalItems = [...storeMap.values()].reduce((s, arr) => s + arr.length, 0)
-      rows.push({ type: "event-collapsed", event, totalItems })
-      continue
-    }
-
-    // Event rowspan = sum of visible rows per store
-    let eventRowSpan = 0
-    for (const [store, storeItems] of storeMap) {
-      eventRowSpan += collapsedStores.has(`${event}|${store}`) ? 1 : storeItems.length
-    }
-
-    let firstStoreOfEvent = true
-    for (const [store, storeItems] of storeMap) {
-      const storeKey = `${event}|${store}`
-
-      if (collapsedStores.has(storeKey)) {
-        rows.push({
-          type: "store-collapsed",
-          event,
-          store,
-          totalItems: storeItems.length,
-          showEvent: firstStoreOfEvent,
-          eventRowSpan: firstStoreOfEvent ? eventRowSpan : undefined,
-        })
-        firstStoreOfEvent = false
-        continue
-      }
-
-      storeItems.forEach((item, idx) => {
-        const showEvent = firstStoreOfEvent && idx === 0
-        rows.push({
-          type: "item",
-          item,
-          event,
-          store,
-          showEvent,
-          showStore: idx === 0,
-          eventRowSpan: showEvent ? eventRowSpan : undefined,
-          storeRowSpan: idx === 0 ? storeItems.length : undefined,
-        })
-        if (idx === 0) firstStoreOfEvent = false
-      })
-    }
-  }
-
-  return rows
+/**
+ * Stable selection key: event + productId (productId repeats across events).
+ * A stock line is keyed by its own row instead — it has no product id, and its
+ * key must never be readable as a customer line's.
+ */
+function selKey(item: Pick<Row, "event" | "productId" | "stockRow">): string {
+  return item.stockRow != null ? stockSelKey(item.stockRow) : `${item.event}|${item.productId}`
 }
 
 function CollapseBtn({ collapsed, onClick }: { collapsed: boolean; onClick: () => void }) {
@@ -129,6 +69,8 @@ export default function DispatchListClient() {
   const [selectedEvent, setSelectedEvent] = useState("")
   const [search, setSearch] = useState("")
   const [dispatchingItem, setDispatchingItem] = useState<DispatchListItem | null>(null)
+  /** The stock line whose own popup is open. */
+  const [stockMarking, setStockMarking] = useState<ExcessTransitItem | null>(null)
   const [dispatchModalOpen, setDispatchModalOpen] = useState(false)
   const [collapsedEvents, setCollapsedEvents] = useState<Set<string>>(new Set())
   const [collapsedStores, setCollapsedStores] = useState<Set<string>>(new Set())
@@ -151,13 +93,15 @@ export default function DispatchListClient() {
     fetchJson<{ items: DispatchListItem[]; excessPending?: ExcessTransitItem[] }>(url)
       .then((data) => {
         const items = data.items ?? []
+        const stock = data.excessPending ?? []
         setItems(items)
-        setExcessPending(data.excessPending ?? [])
+        setExcessPending(stock)
         // Stores start collapsed (event headers + store headers visible, items
         // hidden). Only on an explicit load — a silent post-mutation refresh
         // leaves whatever the user has expanded alone.
         if (!silent) {
-          setCollapsedStores(new Set(items.map((i) => `${i.event}|${i.store || "—"}`)))
+          // Stock too: a store holding only spare stock is a group like any other.
+          setCollapsedStores(new Set([...items, ...stock].map((i) => `${i.event}|${i.store || "—"}`)))
         }
       })
       .catch((err) => setError(err instanceof Error ? err.message : "Failed to load"))
@@ -175,14 +119,24 @@ export default function DispatchListClient() {
     fetchItems(selectedEvent || undefined, true)
   }
 
-  // Resolve selected keys back to live items (off `items`, not `filteredItems`,
-  // so a search-hidden selection still submits). Drops anything no longer pending.
-  const selectedItems = useMemo(
-    () => items.filter((i) => selected.has(selKey(i))),
-    [items, selected],
+  // One list. Each stock line is placed under the customer line for the same
+  // product, so a search for what is in her hand shows everything of it at once.
+  const allRows = useMemo<Row[]>(
+    () => mergeStockRows<Row>(items, excessPending.map(stockDispatchRow)),
+    [items, excessPending],
   )
 
-  function toggleSelect(item: DispatchListItem) {
+  // Resolve selected keys back to live items (off `allRows`, not `filteredItems`,
+  // so a search-hidden selection still submits). Drops anything no longer pending.
+  const selectedItems = useMemo(
+    () => allRows.filter((i) => selected.has(selKey(i))),
+    [allRows, selected],
+  )
+  // Cancelling refunds people. A stock line has nobody to refund, so that
+  // action only ever sees the customer part of what is ticked.
+  const selection = useMemo(() => splitSelection<DispatchListItem>(selectedItems), [selectedItems])
+
+  function toggleSelect(item: Row) {
     setSelected((prev) => {
       const next = new Set(prev)
       const k = selKey(item)
@@ -228,15 +182,15 @@ export default function DispatchListClient() {
   }
 
   const filteredItems = useMemo(() => {
-    if (!search.trim()) return items
+    if (!search.trim()) return allRows
     const q = search.toLowerCase()
-    return items.filter(
+    return allRows.filter(
       (i) =>
         i.productName.toLowerCase().includes(q) ||
         i.event.toLowerCase().includes(q) ||
         (i.store ?? "").toLowerCase().includes(q),
     )
-  }, [items, search])
+  }, [allRows, search])
 
   const grouped = useMemo(() => groupItems(filteredItems), [filteredItems])
   // Desktop-only state (see above) — mobile's own render loop reads collapsedEvents/
@@ -325,11 +279,6 @@ export default function DispatchListClient() {
 
       {/* Grouped table (desktop) */}
       <div className="hidden md:block rounded-xl border border-cream-border bg-white overflow-hidden">
-        {/* Same title-bar style as OverbuyTransitList's "INVENTORY IN TRANSIT" below, so
-            the two sections read as one matched pair. */}
-        <div className="px-4 py-2.5 border-b border-cream-border border-l-[3px] border-brand bg-cream">
-          <div className="font-bold text-sm text-foreground">CUSTOMER ORDER</div>
-        </div>
         <table className="w-full text-sm border-collapse">
           <thead>
             <tr className="border-b border-cream-border bg-surface-muted/80">
@@ -387,7 +336,7 @@ export default function DispatchListClient() {
 
               return (
                 <tr
-                  key={`${row.event}|${row.store}|${row.item.productId}`}
+                  key={rowKey(row.event, row.store, row.item)}
                   className="border-b border-cream-border hover:bg-surface-muted/50 transition-colors"
                 >
                   {row.showEvent && (
@@ -417,8 +366,9 @@ export default function DispatchListClient() {
                           aria-label={`Select ${row.item.productName}`}
                         />
                       )}
-                      <div className="flex items-baseline gap-1.5 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <span className="text-foreground">{row.item.productName}</span>
+                        {row.item.stock && <StockIcon reason={row.item.stock.reason} />}
                       </div>
                     </div>
                   </td>
@@ -432,7 +382,7 @@ export default function DispatchListClient() {
                   </td>
                   <td className="px-4 py-2.5">
                     <button
-                      onClick={() => setDispatchingItem(row.item)}
+                      onClick={() => (row.item.stock ? setStockMarking(row.item.stock) : setDispatchingItem(row.item))}
                       title="Mark dispatched"
                       className="text-faint hover:text-green-600 transition-colors"
                     >
@@ -475,7 +425,7 @@ export default function DispatchListClient() {
                       <span className="ml-auto text-[11px] text-faint">{storeItems.length}</span>
                     </button>
                     {!storeCollapsed && storeItems.map((item) => (
-                        <div key={item.productId} className="flex items-center gap-3 px-4 py-2.5 border-t border-cream-border">
+                        <div key={selKey(item)} className="flex items-center gap-3 px-4 py-2.5 border-t border-cream-border">
                           {/* Checkbox gated on remaining > 0, mirroring desktop. */}
                           {item.totalUnits > 0 && (
                             <input
@@ -487,7 +437,10 @@ export default function DispatchListClient() {
                             />
                           )}
                           <div className="flex-1 min-w-0">
-                            <div className="text-xs text-foreground">{item.productName}</div>
+                            <div className="text-xs text-foreground">
+                              {item.productName}
+                              {item.stock && <span className="inline-block align-middle ml-1.5"><StockIcon reason={item.stock.reason} size={14} /></span>}
+                            </div>
                             {/* Same badge as desktop — tap to see who ordered. */}
                             <div className="mt-0.5">
                             </div>
@@ -499,7 +452,7 @@ export default function DispatchListClient() {
                               <span className="text-faint font-normal" title="Partially dispatched"> / {item.totalOriginal}</span>
                             )}
                           </div>
-                          <button type="button" onClick={() => setDispatchingItem(item)} aria-label="Mark dispatched" className="w-9 h-9 rounded-lg border border-cream-border text-brand flex items-center justify-center shrink-0 active:bg-green-50 active:text-green-700 active:border-green-200"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="22" y1="2" x2="11" y2="13" /><polygon points="22 2 15 22 11 13 2 9 22 2" /></svg></button>
+                          <button type="button" onClick={() => (item.stock ? setStockMarking(item.stock) : setDispatchingItem(item))} aria-label="Mark dispatched" className="w-9 h-9 rounded-lg border border-cream-border text-brand flex items-center justify-center shrink-0 active:bg-green-50 active:text-green-700 active:border-green-200"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="22" y1="2" x2="11" y2="13" /><polygon points="22 2 15 22 11 13 2 9 22 2" /></svg></button>
                         </div>
                     ))}
                   </div>
@@ -510,11 +463,14 @@ export default function DispatchListClient() {
         })}
       </div>
 
-      <OverbuyTransitList
-        items={excessPending}
-        stage="dispatch"
-        onMarked={() => fetchItems(selectedEvent || undefined, true)}
-      />
+      {stockMarking && (
+        <MarkStageModal
+          item={stockMarking}
+          stage="dispatch"
+          onClose={() => setStockMarking(null)}
+          onSuccess={() => { setStockMarking(null); handleDispatchedSuccess() }}
+        />
+      )}
 
       {dispatchingItem && (
         <DispatchItemModal
@@ -551,9 +507,11 @@ export default function DispatchListClient() {
                 </svg>
               ),
             },
-            {
+            // Offered only when a customer line is ticked: there is nothing to
+            // cancel or refund on spare stock.
+            ...(selection.customer.length === 0 ? [] : [{
               label: "Cancelled",
-              color: "red",
+              color: "red" as const,
               onClick: () => setCancelOpen(true),
               icon: (
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -561,7 +519,7 @@ export default function DispatchListClient() {
                   <path d="M15 9l-6 6M9 9l6 6" />
                 </svg>
               ),
-            },
+            }]),
           ]}
         />
       )}
@@ -571,13 +529,17 @@ export default function DispatchListClient() {
           items={selectedItems}
           onClose={() => setConfirmOpen(false)}
           onSuccess={() => { clearSelection(); setConfirmOpen(false); handleDispatchedSuccess() }}
-          onPartial={(succeeded) => {
+          onPartial={(succeededEvents, succeededStockRows) => {
             setSelected((prev) => {
               const next = new Set(prev)
               for (const key of prev) {
+                // A stock key names a row, not a trip: it is unticked by its
+                // own save below, never because its trip's orders went through.
+                if (isStockKey(key)) continue
                 const ev = key.slice(0, key.lastIndexOf("|"))
-                if (succeeded.includes(ev)) next.delete(key)
+                if (succeededEvents.includes(ev)) next.delete(key)
               }
+              for (const row of succeededStockRows) next.delete(stockSelKey(row))
               return next
             })
             handleDispatchedSuccess()
@@ -587,7 +549,8 @@ export default function DispatchListClient() {
 
       {cancelOpen && (
         <ConfirmCancelPanel
-          items={selectedItems}
+          items={selection.customer}
+          skippedStock={selection.stock.length}
           onClose={() => setCancelOpen(false)}
           onSuccess={() => { clearSelection(); setCancelOpen(false); handleDispatchedSuccess() }}
         />
@@ -605,10 +568,10 @@ function ConfirmDispatchPanel({
   onSuccess,
   onPartial,
 }: {
-  items: DispatchListItem[]
+  items: Row[]
   onClose: () => void
   onSuccess: () => void
-  onPartial: (succeededEvents: string[]) => void
+  onPartial: (succeededEvents: string[], succeededStockRows: number[]) => void
 }) {
   // Qty per selected item, defaulting to its pending units. Keyed by selKey.
   const [qtys, setQtys] = useState<Record<string, string>>(() => {
@@ -626,9 +589,9 @@ function ConfirmDispatchPanel({
     return () => document.removeEventListener("keydown", onKey)
   }, [onClose])
 
-  // /api/sheets/dispatch is per-event, so group the selection by event.
+  // Shown grouped by event; /api/sheets/dispatch is per-event too.
   const byEvent = useMemo(() => {
-    const m = new Map<string, DispatchListItem[]>()
+    const m = new Map<string, Row[]>()
     for (const it of items) {
       const arr = m.get(it.event) ?? []
       arr.push(it)
@@ -637,44 +600,79 @@ function ConfirmDispatchPanel({
     return m
   }, [items])
 
-  const anyQty = items.some((it) => (Number(qtys[selKey(it)]) || 0) > 0)
+  // A stock line cannot be raised above what is pending here. Packing more
+  // than the row says was bought is a question — "record N more bought?" — that
+  // the line's own popup asks properly; a bulk panel has no room to ask it.
+  const qtyOf = (it: Row) => {
+    const n = Number(qtys[selKey(it)]) || 0
+    return it.stock ? Math.min(n, it.totalUnits) : n
+  }
+  const anyQty = items.some((it) => qtyOf(it) > 0)
   // Title counts units to be dispatched (sum of the adjustable qtys), not the
   // number of product lines — "2 products × 5+4 units" reads as "9 items".
-  const totalQty = items.reduce((s, it) => s + (Number(qtys[selKey(it)]) || 0), 0)
+  const totalQty = items.reduce((s, it) => s + qtyOf(it), 0)
 
   async function handleSubmit() {
     if (!anyQty || submitting) return
     setSubmitting(true)
     setErrors([])
 
-    const payloads = [...byEvent.entries()]
-      .map(([event, evItems]) => ({
-        event,
-        items: evItems
-          .map((it) => ({ item: it.productName, qty: Number(qtys[selKey(it)]) || 0 }))
-          .filter((l) => l.qty > 0),
-      }))
-      .filter((p) => p.items.length > 0)
+    // Parted before anything is sent. /api/sheets/dispatch takes a product
+    // name and allocates the units to whoever ordered it — a stock line sent
+    // there would be handed to customers. Stock saves through its own row.
+    const rows = items.filter((it) => qtyOf(it) > 0)
+    const { customer, stock } = splitSelection<DispatchListItem>(rows)
+    const receipt = tracking.trim()
 
-    const settled = await Promise.allSettled(
-      payloads.map((p) =>
+    const events = [...new Set(customer.map((it) => it.event))]
+    const customerSaves = events.map((event) => ({
+      label: event,
+      run: () =>
         fetch("/api/sheets/dispatch", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ event: p.event, items: p.items, receipt: tracking.trim() }),
-        }).then(async (res) => {
-          const data = await res.json()
-          if (!res.ok) throw new Error(data.error ?? `Failed for ${p.event}`)
-          return p.event
+          body: JSON.stringify({
+            event,
+            items: customer
+              .filter((it) => it.event === event)
+              .map((it) => ({ item: it.productName, qty: qtyOf(it) })),
+            receipt,
+          }),
+        }),
+    }))
+    // With the tracking number, so the stock lands on the same box — and the
+    // same manifest — as the orders it was packed with.
+    const stockSaves = stock.map((st) => ({
+      label: st.items,
+      run: () =>
+        fetch(`/api/sheets/excess-purchase/${st.rowNumber}/dispatch`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ qty: Math.min(Number(qtys[stockSelKey(st.rowNumber)]) || 0, st.pending), receipt }),
+        }),
+    }))
+
+    const saves = [...customerSaves, ...stockSaves]
+    const settled = await Promise.allSettled(
+      saves.map((sv) =>
+        sv.run().then(async (res) => {
+          const data = await res.json().catch(() => ({}))
+          if (!res.ok) throw new Error(data.error ?? "failed")
         }),
       ),
     )
 
-    const succeeded: string[] = []
+    const succeededEvents: string[] = []
+    const succeededStockRows: number[] = []
     const failed: string[] = []
     settled.forEach((r, i) => {
-      if (r.status === "fulfilled") succeeded.push(payloads[i].event)
-      else failed.push(`${payloads[i].event}: ${r.reason instanceof Error ? r.reason.message : "failed"}`)
+      if (r.status === "rejected") {
+        failed.push(`${saves[i].label}: ${r.reason instanceof Error ? r.reason.message : "failed"}`)
+      } else if (i < customerSaves.length) {
+        succeededEvents.push(events[i])
+      } else {
+        succeededStockRows.push(stock[i - customerSaves.length].rowNumber)
+      }
     })
 
     setSubmitting(false)
@@ -682,7 +680,7 @@ function ConfirmDispatchPanel({
       onSuccess()
     } else {
       setErrors(failed)
-      if (succeeded.length > 0) onPartial(succeeded)
+      if (succeededEvents.length + succeededStockRows.length > 0) onPartial(succeededEvents, succeededStockRows)
     }
   }
 
@@ -710,12 +708,16 @@ function ConfirmDispatchPanel({
                 return (
                   <div key={k} className="flex items-center gap-3">
                     <div className="flex-1 min-w-0">
-                      <div className="text-sm text-foreground break-words">{it.productName}</div>
+                      <div className="text-sm text-foreground break-words">
+                        {it.productName}
+                        {it.stock && <span className="inline-block align-middle ml-1.5"><StockIcon reason={it.stock.reason} size={14} /></span>}
+                      </div>
                       {it.store && <div className="text-[11px] text-faint">{it.store}</div>}
                     </div>
                     <input
                       type="number"
                       min="1"
+                      max={it.stock ? it.totalUnits : undefined}
                       value={qtys[k] ?? ""}
                       onChange={(e) => setQtys((p) => ({ ...p, [k]: e.target.value }))}
                       className="w-20 shrink-0 border border-cream-border rounded-lg px-2 py-1.5 text-sm text-right bg-white focus:outline-none focus:ring-2 focus:ring-brand/30 focus:border-brand transition-colors"
@@ -741,7 +743,7 @@ function ConfirmDispatchPanel({
           </label>
           {errors.length > 0 && (
             <div className="text-xs text-red-600">
-              <div className="font-medium">Some events failed (others were recorded):</div>
+              <div className="font-medium">Some of these failed (the others were recorded):</div>
               <ul className="list-disc pl-4">{errors.map((e, i) => <li key={i}>{e}</li>)}</ul>
             </div>
           )}
@@ -773,10 +775,14 @@ function ConfirmDispatchPanel({
 
 function ConfirmCancelPanel({
   items,
+  skippedStock,
   onClose,
   onSuccess,
 }: {
+  /** Customer lines only — see `selection` in the page. */
   items: DispatchListItem[]
+  /** How many ticked stock lines were left out, so the panel can say so. */
+  skippedStock: number
   onClose: () => void
   onSuccess: () => void
 }) {
@@ -835,6 +841,11 @@ function ConfirmCancelPanel({
           <p className="text-xs text-red-600 mt-0.5">
             Cancels only the un-dispatched units and refunds anyone who paid for them. Already-dispatched units stay. Nothing is added to Inventory. This can&rsquo;t be undone.
           </p>
+          {skippedStock > 0 && (
+            <p className="text-xs text-muted mt-1">
+              {skippedStock} inventory line{skippedStock === 1 ? "" : "s"} left out — nothing to cancel or refund.
+            </p>
+          )}
         </div>
 
         <div className="px-5 py-4 overflow-y-auto min-h-0 flex flex-col gap-4">
