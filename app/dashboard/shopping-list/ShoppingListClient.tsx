@@ -406,11 +406,13 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
 
   // Nothing she cannot see is bought by a bulk action: a line that leaves the list, because
   // the switch was turned off or it was just marked on a Chat Order photo, leaves the selection.
+  // Not while she is confirming a bulk action, though: the lines she is looking at there would
+  // vanish from under her, so they leave once that is closed.
   useEffect(() => {
-    if (showChat || chatItems.length === 0) return
+    if (showChat || chatItems.length === 0 || confirmOpen || oosConfirmOpen) return
     const hidden = new Set(chatItems.map(selKey))
     setSelected((prev) => ([...prev].some((k) => hidden.has(k)) ? new Set([...prev].filter((k) => !hidden.has(k))) : prev))
-  }, [chatItems, showChat])
+  }, [chatItems, showChat, confirmOpen, oosConfirmOpen])
 
   const searched = useCallback((from: ShoppingListItem[]) => {
     if (!search.trim()) return from
@@ -429,6 +431,10 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
     () => (showChat || !search.trim() ? 0 : searched(chatItems).length),
     [showChat, search, searched, chatItems],
   )
+  // "No items" would be untrue when the only lines are the ones left out.
+  const emptyText = !showChat && !search.trim() && chatItems.length > 0
+    ? "Nothing to buy in a store. The rest is in Chat Order."
+    : "No items"
 
   const grouped = useMemo(() => groupItems(filteredItems), [filteredItems])
   // Desktop-only state (see above) — mobile's own render loop reads collapsedEvents/
@@ -575,7 +581,7 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
             {rows.length === 0 && (
               <tr>
                 <td colSpan={5} className="text-center text-faint py-12 text-sm">
-                  No items
+                  {emptyText}
                 </td>
               </tr>
             )}
@@ -719,7 +725,7 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
       {/* Grouped cards (mobile) */}
       <div className="md:hidden flex flex-col gap-2.5">
         {grouped.size === 0 && (
-          <div className="rounded-xl border border-cream-border bg-white p-8 text-center text-sm text-faint">No items</div>
+          <div className="rounded-xl border border-cream-border bg-white p-8 text-center text-sm text-faint">{emptyText}</div>
         )}
         {[...grouped.entries()].map(([event, storeMap]) => {
           const allItems = [...storeMap.values()].flat()

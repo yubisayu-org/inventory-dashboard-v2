@@ -60,6 +60,16 @@ later without undoing A.
   nothing unseen is bought by a bulk action.
 - **While the marks load**, the list shows every line, and Chat items leave when the
   answer arrives. If the request fails, they stay.
+- **While she confirms a bulk action**, the lines in front of her stay; a line that should
+  leave the selection leaves when the confirmation is closed.
+- **When every line is a Chat item**, the empty list says so instead of "No items".
+
+## Known, left for its own change
+
+Bulk "Purchased" matches orders by product name within a trip, not by product. Two stores
+with a product of the same name on one trip can therefore be filled by each other's
+purchase. It predates this change, but one of the two lines may now be left out of the
+list. Single Buy and Sold Out go by product and are not affected.
 
 ## How
 
