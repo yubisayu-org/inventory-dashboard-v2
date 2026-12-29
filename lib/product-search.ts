@@ -1,4 +1,5 @@
-const MAX_WORDS = 8
+// Room for a store of a few words and a whole product name typed after it.
+const MAX_WORDS = 16
 
 /**
  * What a product search is looked up by: one pattern for each word, so the words may be

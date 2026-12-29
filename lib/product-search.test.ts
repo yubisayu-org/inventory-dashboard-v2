@@ -17,5 +17,7 @@ test("a sign that means 'anything' to the database is looked for as itself", () 
 })
 
 test("a very long search is cut to its first words", () => {
-  assert.equal(searchPatterns("a b c d e f g h i j k l").length, 8)
+  assert.equal(searchPatterns("a b c d e f g h i j k l m n o p q r s t").length, 16)
+  // A store of two words and a whole name after it keeps every word, its size too.
+  assert.equal(searchPatterns("GAODI STREET 00306 Strap Flat Sneakers - Coffee 39").at(-1), "%39%")
 })
