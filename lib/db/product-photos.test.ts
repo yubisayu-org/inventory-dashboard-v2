@@ -72,6 +72,19 @@ test("a mark is moved by marking the same product again on the same photo", asyn
   assert.deepEqual((await getMarksByProduct())[product], moved)
 })
 
+test("a mark's v changes when it moves, however quickly", async () => {
+  const photo = await makePhoto()
+  const product = await makeProduct()
+  const made = await setMark({ photoId: photo.id, productId: product, x: 0.1, y: 0.2 })
+  // Well inside the same second, which updatedAt cannot tell apart.
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const moved = await setMark({ photoId: photo.id, productId: product, x: 0.7, y: 0.8 })
+
+  assert.match(made.v, /^\d+$/)
+  assert.notEqual(moved.v, made.v)
+  assert.equal((await getMarksByProduct())[product].v, moved.v)
+})
+
 test("a product on one photo is refused on a second", async () => {
   const [a, b] = [await makePhoto(), await makePhoto()]
   const product = await makeProduct()

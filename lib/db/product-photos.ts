@@ -22,6 +22,8 @@ export interface PhotoMark {
   y: number
   tag: string
   updatedAt: string
+  /** Changes whenever the mark does, as BoardMark's does; updatedAt is only to the second. */
+  v: string
 }
 
 export class MarkTakenError extends Error {
@@ -66,14 +68,16 @@ function mapPhotoRow(r: Record<string, unknown>): ProductPhoto {
 }
 
 function mapMarkRow(r: Record<string, unknown>): PhotoMark {
+  // A mark never changed since it was made was last changed when it was made.
+  const changedAt = (r.updated_at ?? r.created_at) as Date
   return {
     photoId: r.photo_id as number,
     productId: r.product_id as number,
     x: r.point_x as number,
     y: r.point_y as number,
     tag: r.tag as string,
-    // A mark never changed since it was made was last changed when it was made.
-    updatedAt: tsToString((r.updated_at ?? r.created_at) as Date | null),
+    updatedAt: tsToString(changedAt),
+    v: String(changedAt.getTime()),
   }
 }
 
