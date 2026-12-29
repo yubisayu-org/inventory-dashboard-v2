@@ -58,3 +58,17 @@ export function sharedSpot(
   const taken = marks.some((m) => m.productId !== productId && m.x === spot.x && m.y === spot.y)
   return taken ? { x: spot.x, y: spot.y } : null
 }
+
+/**
+ * Where a point of a photo falls when the photo is shown cropped to fill a square, its
+ * middle kept: a wide photo loses its sides, a tall one its top and bottom. A point in the
+ * part cut away comes out below 0 or above 1.
+ */
+export function coverPoint({ x, y }: Point, width: number, height: number): Point {
+  if (!(width > 0) || !(height > 0)) return { x, y }
+  const shown = Math.min(width, height)
+  return {
+    x: 0.5 + (x - 0.5) * (width / shown),
+    y: 0.5 + (y - 0.5) * (height / shown),
+  }
+}

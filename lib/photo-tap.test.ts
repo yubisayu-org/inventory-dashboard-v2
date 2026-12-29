@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { nearestSpot, sharedSpot, spotsWithin, tapToPoint } from "./photo-tap"
+import { coverPoint, nearestSpot, sharedSpot, spotsWithin, tapToPoint } from "./photo-tap"
 
 const box = { left: 100, top: 50, width: 400, height: 200 }
 
@@ -54,4 +54,22 @@ test("the spots a fingertip covers are listed nearest first, and the far ones le
   const near = { x: 0.26, y: 0.5 }, nearer = { x: 0.51, y: 0.5 }, mid = { x: 0.53, y: 0.5 }, far = { x: 0.7, y: 0.5 }
   assert.deepEqual(spotsWithin(300, 150, box, [far, mid, nearer, near], 28), [nearer, mid])
   assert.deepEqual(spotsWithin(300, 150, box, [far], 28), [])
+})
+
+test("a mark keeps its place on the photo when the photo is cropped to fill a square", () => {
+  const near = (a: { x: number; y: number }, b: { x: number; y: number }) =>
+    assert.ok(Math.abs(a.x - b.x) < 1e-9 && Math.abs(a.y - b.y) < 1e-9, `${JSON.stringify(a)} vs ${JSON.stringify(b)}`)
+  // A square photo is not cropped.
+  near(coverPoint({ x: 0.2, y: 0.7 }, 1000, 1000), { x: 0.2, y: 0.7 })
+  // A wide photo, twice as wide as high, loses a quarter on each side: its middle stays the
+  // middle, and what was a quarter in is now at the left edge.
+  near(coverPoint({ x: 0.5, y: 0.3 }, 2000, 1000), { x: 0.5, y: 0.3 })
+  near(coverPoint({ x: 0.25, y: 0.3 }, 2000, 1000), { x: 0, y: 0.3 })
+  near(coverPoint({ x: 0.75, y: 0.3 }, 2000, 1000), { x: 1, y: 0.3 })
+  // A mark in the part cut away lands outside, for whoever draws it to pull back to the edge.
+  near(coverPoint({ x: 0.1, y: 0.3 }, 2000, 1000), { x: -0.3, y: 0.3 })
+  // A tall photo loses top and bottom instead.
+  near(coverPoint({ x: 0.4, y: 0.25 }, 1000, 2000), { x: 0.4, y: 0 })
+  // A photo of unknown size is left as it is.
+  near(coverPoint({ x: 0.4, y: 0.25 }, 0, 0), { x: 0.4, y: 0.25 })
 })
