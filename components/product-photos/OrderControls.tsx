@@ -60,10 +60,12 @@ function useShared(photoId: number, event: string): boolean {
  * is not possible, or she closed it, the pictures are shown below to be saved.
  *
  * Belongs in a row that wraps: what it shows below the button takes the full width.
+ * `beforeShare` is waited for before anything is drawn; if it rejects, nothing is shared.
  */
-export function ShareButton({ photoIds, event, children }: {
+export function ShareButton({ photoIds, event, beforeShare, children }: {
   photoIds: number[]
   event: string
+  beforeShare?: () => Promise<void>
   children: React.ReactNode
 }) {
   const [busy, setBusy] = useState(false)
@@ -78,6 +80,7 @@ export function ShareButton({ photoIds, event, children }: {
     setError(null)
     setSaved([])
     try {
+      await beforeShare?.()
       const left = await sharePictures(photoIds.map((id) => ({
         url: `/api/product-photos/${id}/order-picture?event=${encodeURIComponent(event)}`,
         filename: `order-${id}.jpg`,
@@ -119,7 +122,12 @@ export function ShareButton({ photoIds, event, children }: {
 
 // ─── An order waiting for the seller ────────────────────────────────────────
 
-function OpenOrder({ order, board, onChanged }: { order: OpenSent; board: BoardPhoto; onChanged: () => void }) {
+function OpenOrder({ order, board, onChanged, onFailed }: {
+  order: OpenSent
+  board: BoardPhoto
+  onChanged: () => void
+  onFailed: (message: string) => void
+}) {
   const [answering, setAnswering] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -136,6 +144,7 @@ function OpenOrder({ order, board, onChanged }: { order: OpenSent; board: BoardP
       onChanged()
     } catch (err) {
       setError(messageOf(err))
+      onFailed(messageOf(err))
     } finally {
       setBusy(false)
     }
@@ -148,6 +157,7 @@ function OpenOrder({ order, board, onChanged }: { order: OpenSent; board: BoardP
         <SellerAnswerForm
           order={order}
           onSaved={() => { setAnswering(false); onChanged() }}
+          onFailed={onFailed}
           onCancel={() => setAnswering(false)}
         />
       ) : (
@@ -169,18 +179,45 @@ function OpenOrder({ order, board, onChanged }: { order: OpenSent; board: BoardP
  * What can be done about ordering from one photo on one trip: share its picture, record that
  * it went to the seller, and record the answer. Nothing at all when no trip is chosen.
  *
- * `board` must be the photo as loaded for `event`. `onChanged` is called after every saved
- * change, for the caller to load the photo again.
+ * `board` must be the photo as loaded for `event`. `onChanged` is called for the caller to
+ * load the photo again: after every saved change, and after a failed one too, since the
+ * server may have saved it and only the reply been lost. `beforeShare` as on ShareButton.
  */
-export default function OrderControls({ board, event, onChanged }: {
+export default function OrderControls({ board, event, beforeShare, onChanged }: {
   board: BoardPhoto
   event: string
+  beforeShare?: () => Promise<void>
   onChanged: () => void
 }) {
   const photoId = board.photo.id
   const wasShared = useShared(photoId, event)
   const [sending, setSending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  // `orderId` is the sent order it was about, or null when it was about Sent itself.
+  const [failure, setFailure] = useState<{ orderId: number | null; message: string } | null>(null)
+  // The orders that were open when a Sent failed, until it is known whether it went through.
+  const [openBefore, setOpenBefore] = useState<number[] | null>(null)
+
+  // An order that was not open before means the failed Sent was saved after all. The picture
+  // is spent then: Sent again would record what was ordered since, which it never showed.
+  useEffect(() => {
+    if (!openBefore || !board.openSent.some((o) => !openBefore.includes(o.id))) return
+    setShared([photoId], event, false)
+    setOpenBefore(null)
+  }, [openBefore, board, photoId, event])
+
+  function changed() {
+    setFailure(null)
+    onChanged()
+  }
+
+  function failed(orderId: number | null, message: string) {
+    setFailure({ orderId, message })
+    onChanged()
+  }
+
+  // An order still open shows its own failure, beside what she pressed. Once it is gone from
+  // the photo, this is the only place left to say why.
+  const message = failure && !board.openSent.some((o) => o.id === failure.orderId) ? failure.message : null
 
   // A Store Order photo is bought from the list, not asked for by chat. One moved there while
   // its order was open still shows that order, or it could never be answered.
@@ -188,7 +225,7 @@ export default function OrderControls({ board, event, onChanged }: {
 
   async function markSent() {
     setSending(true)
-    setError(null)
+    setFailure(null)
     try {
       await fetchJson(`/api/product-photos/${photoId}/sent`, {
         method: "POST",
@@ -197,32 +234,39 @@ export default function OrderControls({ board, event, onChanged }: {
       })
       // What is ordered from now on goes on a new picture, which has to be shared first.
       setShared([photoId], event, false)
-      onChanged()
+      changed()
     } catch (err) {
-      setError(messageOf(err))
+      setOpenBefore(board.openSent.map((o) => o.id))
+      failed(null, messageOf(err))
     } finally {
       setSending(false)
     }
   }
 
-  if (!event || (!canShare && board.openSent.length === 0)) return null
+  if (!event || (!canShare && board.openSent.length === 0 && !message)) return null
 
   return (
     <div className="flex flex-col gap-3">
       {board.openSent.map((order) => (
-        <OpenOrder key={order.id} order={order} board={board} onChanged={onChanged} />
+        <OpenOrder
+          key={order.id}
+          order={order}
+          board={board}
+          onChanged={changed}
+          onFailed={(text) => failed(order.id, text)}
+        />
       ))}
       {canShare && (
         <div className="flex flex-wrap gap-2">
-          <ShareButton photoIds={[photoId]} event={event}>Share</ShareButton>
+          <ShareButton photoIds={[photoId]} event={event} beforeShare={beforeShare}>Share</ShareButton>
           {wasShared && (
             <Button variant="secondary" disabled={sending} onClick={markSent} className={buttonCls}>
               {sending ? "Saving…" : "Sent to seller"}
             </Button>
           )}
-          {error && <p role="alert" className="basis-full text-sm text-red-700 break-words">{error}</p>}
         </div>
       )}
+      {message && <p role="alert" className="text-sm text-red-700 break-words">{message}</p>}
     </div>
   )
 }

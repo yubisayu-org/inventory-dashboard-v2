@@ -85,6 +85,8 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
   const imageRef = useRef<HTMLImageElement>(null)
   // Only the latest load may fill the sheet: an earlier one can arrive after it.
   const loads = useRef(0)
+  // Tags on their way to the server, which a picture drawn now would be without.
+  const tagSaves = useRef(new Set<Promise<unknown>>())
 
   const url = `/api/product-photos/${photoId}`
 
@@ -214,18 +216,33 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
     void run(async () => {
       if (untagged) {
         // First, because the server refuses to put a second mark beside one without a tag.
-        await callOrThrow(`${url}/marks/${untagged.product.id}`, "PATCH", { tag: untagged.tag.trim() })
+        await patchTag(untagged.product.id, untagged.tag.trim())
         void changed()
       }
       await putMark(product.id, point, tag.trim())
     })
   }
 
+  function patchTag(productId: number, tag: string) {
+    const save = callOrThrow(`${url}/marks/${productId}`, "PATCH", { tag })
+      .finally(() => { tagSaves.current.delete(save) })
+    tagSaves.current.add(save)
+    return save
+  }
+
+  /** Resolves once every tag she typed is saved, and rejects if one of them was refused. */
+  async function tagsSaved() {
+    // On an iPhone tapping Share leaves the cursor in the field, so its tag is not even on
+    // its way yet. Leaving the field starts that at once.
+    if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur()
+    await Promise.all(tagSaves.current)
+  }
+
   /** Whether it was saved. The field it came from puts the old tag back when it was not. */
   async function saveTag(productId: number, tag: string): Promise<boolean> {
     setError(null)
     try {
-      await callOrThrow(`${url}/marks/${productId}`, "PATCH", { tag })
+      await patchTag(productId, tag)
     } catch (err) {
       setError(messageOf(err))
       return false
@@ -385,7 +402,12 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                 )}
 
                 <section aria-label="Order" className="empty:hidden">
-                  <OrderControls board={board} event={event} onChanged={() => void changed()} />
+                  <OrderControls
+                    board={board}
+                    event={event}
+                    beforeShare={tagsSaved}
+                    onChanged={() => void changed()}
+                  />
                 </section>
               </div>
 

@@ -13,11 +13,13 @@ const inputCls =
  * so only the short ones need typing.
  *
  * An answer is saved whole or not at all, so after a refusal the form stays as she filled it
- * in, to be corrected and saved again.
+ * in, to be corrected and saved again. `onFailed` is told of it too, because the answer may
+ * have been saved and only the reply lost.
  */
-export default function SellerAnswerForm({ order, onSaved, onCancel }: {
+export default function SellerAnswerForm({ order, onSaved, onFailed, onCancel }: {
   order: OpenSent
   onSaved: () => void
+  onFailed: (message: string) => void
   onCancel: () => void
 }) {
   const [quantities, setQuantities] = useState<Record<number, string>>(
@@ -46,8 +48,10 @@ export default function SellerAnswerForm({ order, onSaved, onCancel }: {
       })
       onSaved()
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save the seller's answer")
+      const message = err instanceof Error ? err.message : "Failed to save the seller's answer"
+      setError(message)
       setSaving(false)
+      onFailed(message)
     }
   }
 
