@@ -11,14 +11,13 @@ import DataGrid, {
   type ExpandedLayout,
 } from "@/components/DataGrid"
 import SelectionActionBar from "@/components/SelectionActionBar"
-import MobileActionSheet from "@/components/MobileActionSheet"
 import {
   buildListItems, familyCheckState, toggleFamily, toggleProduct, togglePage, pageAllSelected,
-  pageProductIds, bulkTarget, priceRange, hiddenVariantCount, otherVariantCount, mainIsInactive, isMainOnly, productCountText, productFiltersFrom,
+  pageProductIds, bulkTarget, priceRange, hiddenVariantCount, otherVariantCount, mainIsInactive, isMainOnly, productFiltersFrom,
   effectiveSelection, hiddenVariantsNote, selectionCount,
   type ListItem, type CheckState,
 } from "@/lib/product-list-items"
-import { LinkVariantsDialog, FamilyMenu, FamilyEditDialog, unlinkFamily } from "./FamilyDialogs"
+import { LinkVariantsDialog, FamilyMenu, FamilyEditDialog } from "./FamilyDialogs"
 import { MethodPill, SelectBox, chipCls } from "./ProductBits"
 import BulkPriceDialog from "./BulkPriceDialog"
 import FindVariantsDialog from "./FindVariantsDialog"
@@ -275,7 +274,6 @@ export default function ProductsPageClient() {
   const [linkDialog, setLinkDialog] = useState<{ products: ProductRow[]; keptCount: number } | null>(null)
   const [findVariantsOpen, setFindVariantsOpen] = useState(false)
   const [expandedFamilies, setExpandedFamilies] = useState<Set<number>>(() => new Set())
-  const [familySheet, setFamilySheet] = useState<FamilyMeta | null>(null)
   const [familyEdit, setFamilyEdit] = useState<{ family: FamilyMeta; focus: "name" | "store" } | null>(null)
   // Dropdown data: the FULL country + distinct-store lists. These can't be
   // derived from a single page of products, so they load once from the meta
@@ -859,62 +857,8 @@ export default function ProductsPageClient() {
       return next
     })
 
-  const unlinkFamilyMobile = (fam: FamilyMeta) => unlinkFamily(fam, () => refreshRef.current())
 
   // One mobile product card: a loose product, or a variant inside an expanded family.
-  const renderMobileProduct = (p: ProductRow, isVariant: boolean, idx = 0) => {
-    // Not isAbroad(p): that gates the desktop-table's overseas-only columns
-    // (profit %, operational/packing fee). This is broader — any product with a
-    // country has a real currency + valas to show, which is also true of both Rate
-    // methods and valas-mode Tier/Flat Fee, not just Profit Margin.
-    const hasValas = p.countryId != null
-    const ticked = effectiveSelected.has(p.id)
-    return (
-      <div
-        key={`${p.id}-${idx}`}
-        onClick={() => setEditingProduct(p)}
-        className={`rounded-xl border border-cream-border bg-white p-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] cursor-pointer active:bg-cream transition-colors ${ticked ? "bg-brand-light/20" : ""} ${p.isActive ? "" : "opacity-60"}`}
-      >
-        <div className="flex items-start gap-3">
-          <div className="pt-0.5 shrink-0 p-1 -m-1" onClick={(e) => e.stopPropagation()}>
-            <SelectBox
-              state={ticked ? "checked" : "unchecked"}
-              onChange={() => changeSelection((sel) => toggleProduct(sel, p.id))}
-              label={`Select ${p.name}`}
-            />
-          </div>
-          <div className="min-w-0 flex-1">
-            {!isVariant && <div className="font-semibold text-foreground text-sm uppercase">{p.store || "—"}</div>}
-            <div className={`text-sm text-foreground flex items-start gap-1 ${isVariant ? "" : "mt-2"}`}>
-              {isVariant && p.variantLabel && <span className={chipCls}>{p.variantLabel}</span>}
-              <span className="min-w-0 break-words">{p.name}</span>
-              <CopyButton value={`${p.name} ${fmt(p.price)}`} label="Copy name & price" />
-              {!p.isActive && (
-                <span className="shrink-0 inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-surface-sunken text-muted border border-cream-border">Inactive</span>
-              )}
-            </div>
-          </div>
-        </div>
-        <div className="flex items-center justify-between gap-3 mt-2.5 pt-2.5 border-t border-cream-border">
-          <span className="text-xs text-faint min-w-0 truncate">
-            {[
-              hasValas ? (countries.find((c) => c.id === p.countryId)?.currency || "—") + (p.valas ? ` ${fmt(p.valas)}` : "") : "",
-              p.gram ? `${fmt(p.gram)} GR` : "",
-            ].filter(Boolean).join(" · ")}
-          </span>
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="text-sm font-semibold text-foreground tabular-nums whitespace-nowrap">Rp {fmt(p.price)}</span>
-            <ToggleSwitch
-              checked={p.isActive}
-              onChange={(next) => handleToggleActive(p, next)}
-              label={`Toggle ${p.name} active`}
-            />
-          </div>
-        </div>
-      </div>
-    )
-  }
-
   const errorMsg = fetchState.error || metaError
 
   // "All N on this page are selected" → offer every matching product. Only when there are
@@ -1067,101 +1011,49 @@ export default function ProductsPageClient() {
             )}
           </button>
         </div>
-        <Button variant="ghost" size="sm" className="self-end -my-1" onClick={() => setFindVariantsOpen(true)}>
-          Find variants
-        </Button>
-        {listItems.length === 0 && (
+        {data.length === 0 && (
           <div className="rounded-xl border border-cream-border bg-white p-8 text-center text-sm text-faint">{fetchState.loading ? "Loading…" : "No products"}</div>
         )}
-        {selectionBanner}
-        {listItems.map((item) => {
-          const fam = item.family
-          if (!fam) return renderMobileProduct(item, false)
-          const only = isMainOnly(fam)
-          const open = !only && expandedFamilies.has(fam.id)
-          const main = fam.main
-          const others = otherVariantCount(fam)
-          const range = main ? null : priceRange(fam)
-          const hiddenNote = hiddenVariantsNote(fam, effectiveSelected)
-          const state = familyCheckState(effectiveSelected, fam.memberIds)
+        {data.map((p) => {
+          // Not isAbroad(p): that gates the desktop-table's overseas-only columns
+          // (profit %, operational/packing fee). This is broader — any product with a
+          // country has a real currency + valas to show, which is also true of both Rate
+          // methods and valas-mode Tier/Flat Fee, not just Profit Margin.
+          const hasValas = p.countryId != null
           return (
-            <div key={`fam-${fam.id}`} className="flex flex-col gap-2">
-              <div
-                className={`rounded-xl border border-cream-border bg-white p-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] ${state === "checked" ? "bg-brand-light/20" : ""} ${item.isActive ? "" : "opacity-60"}`}
-              >
-                <div className="flex items-start gap-3">
-                  <div className="pt-0.5 shrink-0 p-1 -m-1">
-                    <SelectBox
-                      state={state}
-                      onChange={() => changeSelection((sel) => toggleFamily(sel, fam.memberIds))}
-                      label={`Select every variant of ${fam.name}`}
-                    />
-                  </div>
-                  {/* With a main product this opens it; only the bar below expands. */}
-                  <button
-                    type="button"
-                    aria-expanded={main ? undefined : open}
-                    onClick={() => (main ? setEditingProduct(main) : toggleFamilyOpen(fam.id))}
-                    className="min-w-0 flex-1 text-left"
-                  >
-                    <div className="font-semibold text-foreground text-sm uppercase">{fam.store || "—"}</div>
-                    <div className="text-sm text-foreground mt-2 break-words">{fam.name}</div>
-                    {!only && <div className="text-xs text-faint mt-1">{main ? `+${others} variant${others === 1 ? "" : "s"}` : `${others} variants`}</div>}
-                    {mainIsInactive(fam) && (
-                      <span className="inline-flex items-center mt-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-surface-sunken text-muted border border-cream-border">Inactive</span>
-                    )}
-                  </button>
-                  <div className="shrink-0 flex flex-col items-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setFamilySheet(fam)}
-                      aria-label={`More actions for ${fam.name}`}
-                      className="inline-flex items-center justify-center h-8 px-3 text-sm font-medium rounded-lg border border-cream-border bg-white text-muted-strong active:border-brand active:text-brand"
-                    >
-                      ⋯
-                    </button>
-                    {main && (
-                      <>
-                        <CopyButton value={`${main.name} ${fmt(main.price)}`} label="Copy name & price" />
-                        <ToggleSwitch
-                          checked={main.isActive}
-                          onChange={(next) => handleToggleActive(main, next)}
-                          label={`Toggle ${main.name} active`}
-                        />
-                      </>
+            <div
+              key={p.id}
+              onClick={() => setEditingProduct(p)}
+              className={`rounded-xl border border-cream-border bg-white p-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] cursor-pointer active:bg-cream transition-colors ${p.isActive ? "" : "opacity-60"}`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="font-semibold text-foreground text-sm uppercase">{p.store || "—"}</div>
+                  <div className="text-sm text-foreground flex items-start gap-1 mt-2">
+                    <span className="min-w-0 break-words">{p.name}</span>
+                    <CopyButton value={`${p.name} ${fmt(p.price)}`} label="Copy name & price" />
+                    {!p.isActive && (
+                      <span className="shrink-0 inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-surface-sunken text-muted border border-cream-border">Inactive</span>
                     )}
                   </div>
                 </div>
-                {only ? (
-                  // Nothing to expand: the bar is just the price.
-                  <div className="flex justify-end mt-2.5 pt-2.5 border-t border-cream-border">
-                    <span className="text-sm font-semibold text-foreground tabular-nums whitespace-nowrap">Rp {fmt(item.price)}</span>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    aria-expanded={main ? open : undefined}
-                    onClick={() => toggleFamilyOpen(fam.id)}
-                    className="w-full flex items-center justify-between gap-3 mt-2.5 pt-2.5 border-t border-cream-border"
-                  >
-                    <span className="text-xs text-faint">{open ? "Hide variants" : "Show variants"}</span>
-                    <span className="flex items-center gap-2">
-                      <span className="text-sm font-semibold text-foreground tabular-nums whitespace-nowrap">
-                        Rp {range ? `${fmt(range[0])} – ${fmt(range[1])}` : fmt(item.price)}
-                      </span>
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`text-faint transition-transform ${open ? "rotate-180" : ""}`}>
-                        <path d="m6 9 6 6 6-6" />
-                      </svg>
-                    </span>
-                  </button>
-                )}
               </div>
-              {open && (
-                <div className="flex flex-col gap-2 pl-4 border-l-2 border-cream-border ml-2">
-                  {fam.rows.map((r, idx) => renderMobileProduct(r, true, idx))}
-                  {hiddenNote && <div className="text-xs text-faint italic px-1">{hiddenNote}</div>}
+              <div className="flex items-center justify-between gap-3 mt-2.5 pt-2.5 border-t border-cream-border">
+                <span className="text-xs text-faint min-w-0 truncate">
+                  {[
+                    hasValas ? (countries.find((c) => c.id === p.countryId)?.currency || "—") + (p.valas ? ` ${fmt(p.valas)}` : "") : "",
+                    p.gram ? `${fmt(p.gram)} GR` : "",
+                  ].filter(Boolean).join(" · ")}
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-sm font-semibold text-foreground tabular-nums whitespace-nowrap">Rp {fmt(p.price)}</span>
+                  <ToggleSwitch
+                    checked={p.isActive}
+                    onChange={(next) => handleToggleActive(p, next)}
+                    label={`Toggle ${p.name} active`}
+                  />
                 </div>
-              )}
+              </div>
             </div>
           )
         })}
@@ -1277,29 +1169,6 @@ export default function ProductsPageClient() {
           onSaved={() => { setFamilyEdit(null); reloadAll() }}
         />
       )}
-
-      {familySheet && (() => {
-        const fam = familySheet
-        const target = bulkTarget({ familyId: fam.id, selectAllMatching: false, filters: {}, selected: new Set() })
-        const ic = (d: string) => (
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>
-        )
-        return (
-          <MobileActionSheet
-            open
-            onClose={() => setFamilySheet(null)}
-            title={fam.name}
-            subtitle={productCountText(fam.variantCount)}
-            actions={[
-              { label: "Reprice", icon: ic("M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5"), onClick: () => openBulk({ action: "reprice", target }) },
-              { label: "Set store price", icon: ic("M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"), onClick: () => openBulk({ action: "set_valas", target }) },
-              { label: "Rename family", icon: ic("M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"), onClick: () => setFamilyEdit({ family: fam, focus: "name" }) },
-              { label: "Change store", icon: ic("M3 9l1-5h16l1 5M5 9v11h14V9"), onClick: () => setFamilyEdit({ family: fam, focus: "store" }) },
-              { label: "Unlink all variants", destructive: true, icon: ic("M18 6 6 18M6 6l12 12"), onClick: () => { void unlinkFamilyMobile(fam) } },
-            ]}
-          />
-        )
-      })()}
 
       {/* Mobile filter sheet */}
       {filterOpen && (
