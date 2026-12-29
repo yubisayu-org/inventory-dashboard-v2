@@ -14,9 +14,26 @@ export function tapToPoint(clientX: number, clientY: number, box: Box): Point {
 }
 
 /**
- * The spot nearest to a tap, or null when none is within `reach`. The distance is in screen
- * pixels, because it stands for a fingertip, which does not grow with the photo.
+ * The spots within `reach` of a tap, nearest first. The distance is in screen pixels,
+ * because it stands for a fingertip, which does not grow with the photo.
  */
+export function spotsWithin<T extends Point>(
+  clientX: number,
+  clientY: number,
+  box: Box,
+  spots: T[],
+  reach: number,
+): T[] {
+  const distance = (spot: T) =>
+    Math.hypot(box.left + spot.x * box.width - clientX, box.top + spot.y * box.height - clientY)
+  return spots
+    .map((spot) => ({ spot, far: distance(spot) }))
+    .filter(({ far }) => far <= reach)
+    .sort((a, b) => a.far - b.far)
+    .map(({ spot }) => spot)
+}
+
+/** The spot nearest to a tap, or null when none is within `reach`. */
 export function nearestSpot<T extends Point>(
   clientX: number,
   clientY: number,
@@ -24,17 +41,20 @@ export function nearestSpot<T extends Point>(
   spots: T[],
   reach: number,
 ): T | null {
-  let nearest: T | null = null
-  let best = reach
-  for (const spot of spots) {
-    const distance = Math.hypot(
-      box.left + spot.x * box.width - clientX,
-      box.top + spot.y * box.height - clientY,
-    )
-    if (distance <= best) {
-      nearest = spot
-      best = distance
-    }
-  }
-  return nearest
+  return spotsWithin(clientX, clientY, box, spots, reach)[0] ?? null
+}
+
+/**
+ * The spot a product would share if it were put on `spot`: only when another product is
+ * already there. A tap is matched to a spot before the product is known, so the spot may
+ * turn out to hold nothing but the product's own mark.
+ */
+export function sharedSpot(
+  productId: number,
+  spot: Point | null,
+  marks: (Point & { productId: number })[],
+): Point | null {
+  if (!spot) return null
+  const taken = marks.some((m) => m.productId !== productId && m.x === spot.x && m.y === spot.y)
+  return taken ? { x: spot.x, y: spot.y } : null
 }
