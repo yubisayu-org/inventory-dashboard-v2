@@ -92,7 +92,9 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
   const [sizing, setSizing] = useState<{ product: Product; point: Point; tag: string } | null>(null)
   const pickerRef = useRef<HTMLDivElement>(null)
   // What a product fetched after a pick must go by: she may have moved on meanwhile.
-  const now = useRef({ open: true, busy: false, hasPlace: false, armed: false, choose: (_: Product) => {} })
+  const now = useRef({ open: true, busy: false, hasPlace: false, forming: false, choose: (_: Product) => {} })
+  // Counts her choices and cancels, so a product that arrives late can tell it was overtaken.
+  const turn = useRef(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const imageRef = useRef<HTMLImageElement>(null)
@@ -124,8 +126,17 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
     if (placingProductId === null) return
     let live = true
     fetchProduct(placingProductId)
-      // On the place she tapped while it was loading, if she did; never over another product.
-      .then((product) => { if (live && !now.current.armed) now.current.choose(product) })
+      .then((product) => {
+        if (!live) return
+        const { hasPlace, busy, forming, choose } = now.current
+        // She tapped a place while it was loading, so it goes there; unless she has chosen
+        // another product for that place meanwhile, which this one must not push aside.
+        if (hasPlace) {
+          if (!busy && !forming) choose(product)
+          return
+        }
+        setArmed((current) => current ?? product)
+      })
       .catch((err) => { if (live) setError(messageOf(err)) })
     return () => { live = false }
   }, [placingProductId])
@@ -149,6 +160,7 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
   }
 
   function disarm() {
+    turn.current++
     setArmed(null)
     setTypedSize(null)
     setJoining(null)
@@ -178,12 +190,13 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
 
   /** She chose a product: onto the place she tapped, if she tapped first; else the next tap places it. */
   function choose(product: Product) {
+    turn.current++
     if (pin) settle(product, pin.tapped, pin.near, null)
     else arm(product)
   }
 
   useEffect(() => {
-    now.current = { open: true, busy, hasPlace: pin !== null, armed: armed !== null, choose }
+    now.current = { open: true, busy, hasPlace: pin !== null, forming: joining !== null || sizing !== null, choose }
     return () => { now.current.open = false }
   })
 
@@ -191,12 +204,13 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
   async function pick(id: number) {
     if (now.current.busy) return
     setError(null)
-    const hadPlace = now.current.hasPlace
+    const mine = ++turn.current
     try {
       const product = await fetchProduct(id)
-      // Nothing is saved after the sheet closed, during another save, or on a place she
-      // cancelled while it was loading.
-      if (!now.current.open || now.current.busy || (hadPlace && !now.current.hasPlace)) return
+      // Nothing is placed after the sheet closed, during another save, or once she has
+      // chosen another product or cancelled while this one was loading. A tap that only
+      // moved the place does not count: the product goes where the ring now is.
+      if (!now.current.open || now.current.busy || mine !== turn.current) return
       now.current.choose(product)
     } catch (err) {
       if (now.current.open) setError(messageOf(err))
