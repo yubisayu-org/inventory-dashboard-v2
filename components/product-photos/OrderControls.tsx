@@ -17,8 +17,8 @@ const messageOf = (err: unknown) => (err instanceof Error ? err.message : "Somet
 // photo or with a whole store, and Sent to seller belongs in all of those places after it.
 // Kept in the browser as well because a phone may drop this page while she is in the chat app.
 
-/** By product id. Empty when the server did not say. */
-type Shown = Record<number, number>
+/** By product id. Empty when the picture had no numbers, null when the server did not say. */
+type Shown = Record<number, number> | null
 
 const SHARED_KEY = "product-photos:shared"
 let shared: Map<string, Shown> | null = null
@@ -232,6 +232,10 @@ export default function OrderControls({ board, event, beforeShare, onChanged }: 
   // its order was open still shows that order, or it could never be answered.
   const canShare = board.photo.label === "chat" && board.toOrderTotal > 0
 
+  // A picture that was drawn with no numbers asked the seller for nothing, whatever has been
+  // ordered since.
+  const canSend = shown !== undefined && (shown === null || Object.keys(shown).length > 0)
+
   async function markSent() {
     setSending(true)
     setFailure(null)
@@ -240,7 +244,7 @@ export default function OrderControls({ board, event, beforeShare, onChanged }: 
         method: "POST",
         headers: { "Content-Type": "application/json" },
         // The picture's own numbers, since more may have been ordered after it was shared.
-        body: JSON.stringify({ event, ...(shown && Object.keys(shown).length > 0 && { shown }) }),
+        body: JSON.stringify({ event, ...(shown && { shown }) }),
       })
       // What is ordered from now on goes on a new picture, which has to be shared first.
       forgetShared(photoId, event)
@@ -269,7 +273,7 @@ export default function OrderControls({ board, event, beforeShare, onChanged }: 
       {canShare && (
         <div className="flex flex-wrap gap-2">
           <ShareButton photoIds={[photoId]} event={event} beforeShare={beforeShare}>Share</ShareButton>
-          {shown && (
+          {canSend && (
             <Button variant="secondary" disabled={sending} onClick={markSent} className={buttonCls}>
               {sending ? "Saving…" : "Sent to seller"}
             </Button>

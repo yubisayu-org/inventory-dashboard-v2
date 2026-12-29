@@ -1,11 +1,14 @@
 // Browser only: it hands files to the phone's share sheet.
 
-/** What the server says it drew, by product id. {} when it did not say. */
-function readShown(res: Response): Record<number, number> {
+/**
+ * What the server says it drew, by product id. Null when it did not say, which is not the
+ * same as {}: that is a picture drawn with no numbers on it.
+ */
+function readShown(res: Response): Record<number, number> | null {
   try {
-    return JSON.parse(res.headers.get("X-Order-Shown") ?? "{}") ?? {}
+    return JSON.parse(res.headers.get("X-Order-Shown") ?? "null")
   } catch {
-    return {}
+    return null
   }
 }
 
@@ -24,15 +27,15 @@ async function fetchPicture({ url, filename }: { url: string; filename: string }
  * Fetches each URL and offers them to the share sheet as JPEG files.
  *
  * `toSave`: object URLs to show for saving when sharing is unavailable or cancelled, else [].
- * The caller revokes them. `shown[i]`: what picture i asked for, by product id ({} when the
- * server did not say).
+ * The caller revokes them. `shown[i]`: what picture i asked for, by product id: {} when it
+ * was drawn with no numbers, null when the server did not say.
  *
  * Throws, with a message to show, when a picture could not be fetched. Nothing is shared
  * then: a set with one missing would look complete to her.
  */
 export async function sharePictures(
   pictures: { url: string; filename: string }[],
-): Promise<{ toSave: string[]; shown: Record<number, number>[] }> {
+): Promise<{ toSave: string[]; shown: (Record<number, number> | null)[] }> {
   // All at once, because a phone opens the share sheet only for a short while after the tap.
   const fetched = await Promise.all(pictures.map(fetchPicture))
   const files = fetched.map((picture) => picture.file)
