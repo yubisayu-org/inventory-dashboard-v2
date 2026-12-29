@@ -2,14 +2,17 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react"
 import Button from "@/components/Button"
-import { fetchJson } from "@/lib/api-fetch"
-import type { BoardPhoto, OpenSent } from "@/lib/chat-order-math"
+import { fetchJson, HttpError } from "@/lib/api-fetch"
+import { overtaken, type BoardPhoto, type OpenSent } from "@/lib/chat-order-math"
 import { sharePictures } from "@/lib/share-pictures"
 import SellerAnswerForm from "./SellerAnswerForm"
 
 const buttonCls = "min-h-11 md:min-h-0"
 
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : "Something went wrong")
+
+/** Whether the server turned it down. After anything else it may have been saved all the same. */
+const wasRefused = (err: unknown) => err instanceof HttpError && err.status < 500
 
 // ─── What the pictures shared and not yet marked sent asked for ─────────────
 //
@@ -135,7 +138,7 @@ function OpenOrder({ order, board, onChanged, onFailed }: {
   order: OpenSent
   board: BoardPhoto
   onChanged: () => void
-  onFailed: (message: string) => void
+  onFailed: (err: unknown) => void
 }) {
   const [answering, setAnswering] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -153,7 +156,7 @@ function OpenOrder({ order, board, onChanged, onFailed }: {
       onChanged()
     } catch (err) {
       setError(messageOf(err))
-      onFailed(messageOf(err))
+      onFailed(err)
     } finally {
       setBusy(false)
     }
@@ -162,6 +165,11 @@ function OpenOrder({ order, board, onChanged, onFailed }: {
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-cream-border bg-surface-muted p-3">
       <p className="text-sm text-foreground break-words">Waiting for seller{lines && ` — ${lines}`}</p>
+      {overtaken(order, board.marks) && (
+        <p className="text-sm text-amber-700 break-words">
+          Some of these look bought on the list already. Undo this, or save the seller&apos;s answer, so new orders show on the picture again.
+        </p>
+      )}
       {answering ? (
         <SellerAnswerForm
           order={order}
@@ -202,16 +210,18 @@ export default function OrderControls({ board, event, beforeShare, onChanged }: 
   const shown = useShared(photoId, event)
   const [sending, setSending] = useState(false)
   // `orderId` is the sent order it was about, or null when it was about Sent itself.
-  const [failure, setFailure] = useState<{ orderId: number | null; message: string } | null>(null)
+  const [failure, setFailure] = useState<{ orderId: number | null; message: string; refused: boolean } | null>(null)
   // The orders that were open when a Sent failed, until it is known whether it went through.
   const [openBefore, setOpenBefore] = useState<number[] | null>(null)
 
   // An order that was not open before means the failed Sent was saved after all. The picture
   // is spent then: Sent again would record what was ordered since, which it never showed.
+  // What went wrong with it is no longer true either.
   useEffect(() => {
     if (!openBefore || !board.openSent.some((o) => !openBefore.includes(o.id))) return
     forgetShared(photoId, event)
     setOpenBefore(null)
+    setFailure((current) => (current?.orderId === null ? null : current))
   }, [openBefore, board, photoId, event])
 
   function changed() {
@@ -219,14 +229,19 @@ export default function OrderControls({ board, event, beforeShare, onChanged }: 
     onChanged()
   }
 
-  function failed(orderId: number | null, message: string) {
-    setFailure({ orderId, message })
+  function failed(orderId: number | null, err: unknown) {
+    setFailure({ orderId, message: messageOf(err), refused: wasRefused(err) })
     onChanged()
   }
 
   // An order still open shows its own failure, beside what she pressed. Once it is gone from
-  // the photo, this is the only place left to say why.
-  const message = failure && !board.openSent.some((o) => o.id === failure.orderId) ? failure.message : null
+  // the photo there are two cases. Refused, it was closed from somewhere else, and this is the
+  // only place left to say so. Otherwise what she pressed was saved and only the reply was
+  // lost, so there is no error to show.
+  const message = failure && (failure.orderId === null
+    || (failure.refused && !board.openSent.some((o) => o.id === failure.orderId)))
+    ? failure.message
+    : null
 
   // A Store Order photo is bought from the list, not asked for by chat. One moved there while
   // its order was open still shows that order, or it could never be answered.
@@ -251,7 +266,7 @@ export default function OrderControls({ board, event, beforeShare, onChanged }: 
       changed()
     } catch (err) {
       setOpenBefore(board.openSent.map((o) => o.id))
-      failed(null, messageOf(err))
+      failed(null, err)
     } finally {
       setSending(false)
     }
@@ -267,7 +282,7 @@ export default function OrderControls({ board, event, beforeShare, onChanged }: 
           order={order}
           board={board}
           onChanged={changed}
-          onFailed={(text) => failed(order.id, text)}
+          onFailed={(err) => failed(order.id, err)}
         />
       ))}
       {canShare && (

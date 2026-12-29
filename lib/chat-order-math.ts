@@ -90,6 +90,29 @@ export interface OpenSent {
   lines: { productId: number; name: string; qtySent: number }[]
 }
 
+/**
+ * Whether more was asked for than is still to buy, as when she bought it on the list instead of
+ * saving the answer. Until the order is closed, new orders for the product count as asked for.
+ */
+export function overtaken(order: OpenSent, marks: { productId: number; pending: number }[]): boolean {
+  const pending = new Map(marks.map((m) => [m.productId, m.pending]))
+  return order.lines.some((line) => line.qtySent > (pending.get(line.productId) ?? 0))
+}
+
+const MAX_ID = 2_147_483_647
+
+/** What a shared picture asked for, by product id, or null when it cannot be read as that. */
+export function parseShown(value: unknown): Record<number, number> | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null
+  const shown: Record<number, number> = {}
+  for (const [key, count] of Object.entries(value)) {
+    const id = /^\d+$/.test(key) ? Number(key) : 0
+    if (id < 1 || id > MAX_ID || !Number.isInteger(count) || count <= 0) return null
+    shown[id] = count
+  }
+  return shown
+}
+
 export interface BoardPhoto {
   photo: PhotoInfo
   marks: BoardMark[]

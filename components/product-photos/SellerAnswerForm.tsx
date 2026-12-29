@@ -19,7 +19,7 @@ const inputCls =
 export default function SellerAnswerForm({ order, onSaved, onFailed, onCancel }: {
   order: OpenSent
   onSaved: () => void
-  onFailed: (message: string) => void
+  onFailed: (err: unknown) => void
   onCancel: () => void
 }) {
   const [quantities, setQuantities] = useState<Record<number, string>>(
@@ -48,10 +48,9 @@ export default function SellerAnswerForm({ order, onSaved, onFailed, onCancel }:
       })
       onSaved()
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Failed to save the seller's answer"
-      setError(message)
+      setError(err instanceof Error ? err.message : "Failed to save the seller's answer")
       setSaving(false)
-      onFailed(message)
+      onFailed(err)
     }
   }
 
