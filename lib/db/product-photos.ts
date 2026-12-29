@@ -45,8 +45,8 @@ export class ProductMarkedError extends Error {
 }
 
 export class TagNeededError extends Error {
-  constructor() {
-    super("Marks that share a spot each need a tag.")
+  constructor(message = "Marks that share a spot each need a tag.") {
+    super(message)
   }
 }
 
@@ -146,7 +146,7 @@ export async function deletePhoto(
 
 /**
  * Sizes of one shoe sit on one spot, and only their tags tell them apart. So a product that
- * is joined there needs a tag, and so does everything already on the spot.
+ * is joined there needs a tag of its own, and so does everything already on the spot.
  */
 async function assertSpotTagged(
   mark: { photoId: number; productId: number; x: number; y: number; tag: string },
@@ -157,6 +157,10 @@ async function assertSpotTagged(
      WHERE photo_id = ${mark.photoId} AND product_id <> ${mark.productId}
        AND point_x = ${mark.x} AND point_y = ${mark.y}`
   if (others.length > 0 && (!mark.tag || others.some((o) => !o.tag))) throw new TagNeededError()
+  const same = (tag: string) => tag.trim().toLowerCase() === mark.tag.trim().toLowerCase()
+  if (others.some((o) => same(o.tag))) {
+    throw new TagNeededError("Two products on one spot need different labels.")
+  }
 }
 
 /** Marks the product on the photo, or moves the mark it already has. */
@@ -191,7 +195,7 @@ export async function setMark(
   return mapMarkRow(r)
 }
 
-/** Change a mark's tag only. Emptying it is refused with TagNeededError while another mark shares its spot. */
+/** Change a mark's tag only. While another mark shares its spot, an empty tag or that mark's own is refused with TagNeededError. */
 export async function setMarkTag(
   photoId: number,
   productId: number,
@@ -205,10 +209,7 @@ export async function setMarkTag(
   if (!mark) throw new Error("Mark not found.")
 
   const cleaned = cleanTag(tag)
-  // Only an emptied tag can break a shared spot: any other leaves this mark tagged.
-  if (!cleaned) {
-    await assertSpotTagged({ photoId, productId, x: mark.point_x, y: mark.point_y, tag: cleaned }, db)
-  }
+  await assertSpotTagged({ photoId, productId, x: mark.point_x, y: mark.point_y, tag: cleaned }, db)
   const [r] = await db`
     UPDATE product_photo_marks SET tag = ${cleaned}, updated_at = NOW()
      WHERE photo_id = ${photoId} AND product_id = ${productId}

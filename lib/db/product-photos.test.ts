@@ -153,6 +153,39 @@ test("a tag cannot be emptied while the spot is shared", async () => {
   assert.equal((await setMarkTag(photo.id, a, "")).tag, "")
 })
 
+const SAME_LABEL = { name: "Error", message: "Two products on one spot need different labels." }
+
+test("a second product with the same tag on a spot is refused", async () => {
+  const [a, b] = [await makeProduct(), await makeProduct()]
+  const photo = await makePhoto()
+  await setMark({ photoId: photo.id, productId: a, x: 0.3, y: 0.4, tag: "xl" })
+  await assert.rejects(setMark({ photoId: photo.id, productId: b, x: 0.3, y: 0.4, tag: " XL " }), (err: unknown) => {
+    assert.ok(err instanceof TagNeededError)
+    assert.equal(err.message, SAME_LABEL.message)
+    return true
+  })
+  assert.equal((await marksOf(b)).length, 0)
+
+  // Elsewhere on the photo the same tag is fine, until the mark is moved onto the spot.
+  await setMark({ photoId: photo.id, productId: b, x: 0.6, y: 0.6, tag: "XL" })
+  await assert.rejects(setMark({ photoId: photo.id, productId: b, x: 0.3, y: 0.4 }), SAME_LABEL)
+  await setMark({ photoId: photo.id, productId: a, x: 0.3, y: 0.4, tag: "XL" })
+})
+
+test("a tag cannot be changed to one already on its spot", async () => {
+  const [a, b] = [await makeProduct(), await makeProduct()]
+  const photo = await makePhoto()
+  await setMark({ photoId: photo.id, productId: a, x: 0.3, y: 0.4, tag: "M" })
+  await setMark({ photoId: photo.id, productId: b, x: 0.3, y: 0.4, tag: "L" })
+  await assert.rejects(setMarkTag(photo.id, b, " m "), (err: unknown) => {
+    assert.ok(err instanceof TagNeededError)
+    assert.equal(err.message, SAME_LABEL.message)
+    return true
+  })
+  assert.equal((await marksOf(b))[0].tag, "L")
+  assert.equal((await setMarkTag(photo.id, b, "l")).tag, "l", "its own tag is not another's")
+})
+
 test("a tag is trimmed and capped at 12 characters", async () => {
   const photo = await makePhoto()
   const product = await makeProduct()
