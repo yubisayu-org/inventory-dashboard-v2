@@ -2,6 +2,7 @@ import sql from "../db-pool"
 import { tsToString } from "./helpers"
 import type { DBExecutor } from "./actor"
 import { dropFamilyIfEmpty, ensureFamilyFor } from "./product-families"
+import { ProductMarkedError } from "./product-photos"
 import { familyMainSql } from "./family-main"
 import { labelFromName, variantLabelFor } from "../family-labels"
 import type {
@@ -652,8 +653,18 @@ export async function updateProducts(
 }
 
 export async function deleteProduct(id: number, db: DBExecutor = sql): Promise<void> {
-  const [row] = await db<{ family_id: number | null }[]>`
-    DELETE FROM products WHERE id = ${id} RETURNING family_id`
+  let row: { family_id: number | null } | undefined
+  try {
+    ;[row] = await db<{ family_id: number | null }[]>`
+      DELETE FROM products WHERE id = ${id} RETURNING family_id`
+  } catch (err) {
+    // A marked product is held by its mark, so say that rather than report a broken key.
+    const { code, constraint_name } = err as { code?: string; constraint_name?: string }
+    if (code === "23503" && constraint_name === "product_photo_marks_product_id_fkey") {
+      throw new ProductMarkedError()
+    }
+    throw err
+  }
   // A family left with no members is deleted too, so its name can be linked again.
   await dropFamilyIfEmpty(row?.family_id ?? null, db)
 }
