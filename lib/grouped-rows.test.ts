@@ -43,3 +43,22 @@ test("grouping by event keeps the old behaviour", () => {
   assert.equal(rows.filter((r) => r.type === "item").length, 3)
   assert.ok(spansMatchRows(rows))
 })
+
+test("two stock lines and a customer line for one product stay three rows", () => {
+  // Stock lines have no product id of their own, so without the stock row in
+  // the key the second one is "the same row" and buildRows drops it.
+  const items = [
+    { event: "EV", store: "S", productId: 42 },
+    { event: "EV", store: "S", productId: 0, stockRow: 7 },
+    { event: "EV", store: "S", productId: 0, stockRow: 8 },
+  ]
+  const rows = buildRows(groupItems(items), new Set(), new Set())
+  assert.equal(rows.filter((r) => r.type === "item").length, 3)
+  const keys = new Set(rows.flatMap((r) => (r.type === "item" ? [rowKey(r.event, r.store, r.item)] : [])))
+  assert.equal(keys.size, 3)
+  assert.ok(spansMatchRows(rows))
+})
+
+test("a customer line's key is what it was before stock lines existed", () => {
+  assert.equal(rowKey("EV", "S", { event: "EV", store: "S", productId: 42 }), "EV|S|EV|42")
+})

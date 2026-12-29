@@ -161,8 +161,8 @@ export async function getDispatchList(event?: string): Promise<DispatchListItem[
 //
 // excess_purchase rows that have been bought but not yet dispatched. Unlike
 // getDispatchList these have no customer to allocate to — the row just
-// advances its own buy -> dispatch stage (see the "Overbuy in transit"
-// section on the Dispatch List page).
+// advances its own buy -> dispatch stage. Shown among the customer lines on
+// the Dispatch List, marked as stock (see lib/transit-rows).
 
 export async function getExcessDispatchPending(event?: string): Promise<ExcessTransitItem[]> {
   const rows = event
@@ -171,7 +171,9 @@ export async function getExcessDispatchPending(event?: string): Promise<ExcessTr
         SELECT e.id, e.event, e.items, e.reason, e.unit_buy,
                COALESCE(e.unit_dispatch, 0) AS unit_dispatch,
                COALESCE(e.unit_arrive, 0) AS unit_arrive,
-               e.receipt, COALESCE(ps.store, '') AS store
+               e.receipt, COALESCE(ps.store, '') AS store,
+               COALESCE(e.dispatch_receipt, '') AS dispatch_receipt,
+               COALESCE(to_char(e.dispatched_at, 'YYYY-MM-DD'), '') AS dispatched_at
         FROM excess_purchase e
         LEFT JOIN product_store ps ON ps.name = e.items
         WHERE e.unit_buy IS NOT NULL
@@ -184,7 +186,9 @@ export async function getExcessDispatchPending(event?: string): Promise<ExcessTr
         SELECT e.id, e.event, e.items, e.reason, e.unit_buy,
                COALESCE(e.unit_dispatch, 0) AS unit_dispatch,
                COALESCE(e.unit_arrive, 0) AS unit_arrive,
-               e.receipt, COALESCE(ps.store, '') AS store
+               e.receipt, COALESCE(ps.store, '') AS store,
+               COALESCE(e.dispatch_receipt, '') AS dispatch_receipt,
+               COALESCE(to_char(e.dispatched_at, 'YYYY-MM-DD'), '') AS dispatched_at
         FROM excess_purchase e
         LEFT JOIN product_store ps ON ps.name = e.items
         WHERE e.unit_buy IS NOT NULL
@@ -193,7 +197,8 @@ export async function getExcessDispatchPending(event?: string): Promise<ExcessTr
       `
   return rows.map((r) => ({
     rowNumber: r.id as number,
-    event: r.event as string,
+    // Nullable in the table: stock entered by hand need not name a trip.
+    event: (r.event as string | null) ?? "",
     items: r.items as string,
     store: r.store as string,
     reason: r.reason as ExcessReason,
@@ -202,6 +207,9 @@ export async function getExcessDispatchPending(event?: string): Promise<ExcessTr
     unitArrive: r.unit_arrive as number,
     pending: (r.unit_buy as number) - (r.unit_dispatch as number),
     receipt: (r.receipt as string) ?? "",
+    // Already set on a row dispatched in part: what has left so far.
+    dispatchReceipt: r.dispatch_receipt as string,
+    dispatchedAt: r.dispatched_at as string,
   }))
 }
 

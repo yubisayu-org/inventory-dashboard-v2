@@ -121,11 +121,12 @@ export interface ExcessArriveUpdate {
 }
 
 /** One excess_purchase row still moving through buy -> dispatch -> arrive, for
- *  the "Overbuy in transit" section on the Dispatch List / Receiving List
- *  pages. `pending` is stage-specific: unitBuy - unitDispatch when sourced from
+ *  the stock lines shown among the customer lines on the Dispatch List and
+ *  Receiving List (see lib/transit-rows). `pending` is stage-specific: unitBuy - unitDispatch when sourced from
  *  getExcessDispatchPending, unitDispatch - unitArrive from getExcessArrivalPending. */
 export interface ExcessTransitItem {
   rowNumber: number
+  /** "" when the row names no trip — the column is nullable. */
   event: string
   items: string
   // Joined by item-name from products (excess_purchase.items isn't FK'd) —
@@ -137,7 +138,14 @@ export interface ExcessTransitItem {
   unitDispatch: number
   unitArrive: number
   pending: number
+  /** The PURCHASE receipt — what the units were bought under. Not the box. */
   receipt: string
+  /** The box the units left in: the dispatch tracking text exactly as stored,
+   *  "" when dispatched without one. Two partial dispatches are stored joined
+   *  ("MNC-1, CJI-4"), the same way an order's are. */
+  dispatchReceipt: string
+  /** When it left, YYYY-MM-DD. "" before departure dates were recorded. */
+  dispatchedAt: string
 }
 
 export interface InvoiceOrderLine {
