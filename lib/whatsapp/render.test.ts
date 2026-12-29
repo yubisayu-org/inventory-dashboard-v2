@@ -81,19 +81,63 @@ test("a post with no claims still renders, rather than failing", async () => {
 // little slack rather than as bytes, because a JPEG encoder may differ between machines.
 const GOLDEN = "lib/claims/__fixtures__/rekap-golden.jpg"
 
+const decode = (jpeg: Buffer) => sharp(jpeg).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+
+/**
+ * How far two RGB rasters of one size are apart, measured two ways.
+ *
+ * The mean catches a change spread over the whole picture. The badges cover under 1% of it, so
+ * a badge could change colour and barely move the mean; counting the pixels that moved a long
+ * way is what catches that.
+ */
+function difference(a: Buffer, b: Buffer): { mean: number; changed: number } {
+  let total = 0
+  let changed = 0
+  for (let i = 0; i < a.length; i += 3) {
+    const [red, green, blue] = [0, 1, 2].map((c) => Math.abs(a[i + c] - b[i + c]))
+    total += red + green + blue
+    if (Math.max(red, green, blue) > 40) changed++
+  }
+  return { mean: total / a.length, changed }
+}
+
+/** Encoder noise between machines stays under this; a badge drawn differently does not. */
+const CHANGED_LIMIT = 50
+
 test("the rekap picture is what it has always been", async () => {
   const { postId } = await populatedPost()
   const image = await renderShoppingList(postId)
   if (process.env.RECORD_GOLDEN === "1") return writeFile(GOLDEN, image)
 
-  const decode = (jpeg: Buffer) => sharp(jpeg).removeAlpha().raw().toBuffer({ resolveWithObject: true })
   const [now, then] = await Promise.all([decode(image), decode(await readFile(GOLDEN))])
   assert.deepEqual(
     [now.info.width, now.info.height, now.info.channels],
     [then.info.width, then.info.height, then.info.channels],
   )
-  const total = now.data.reduce((sum, value, i) => sum + Math.abs(value - then.data[i]), 0)
-  const mean = total / now.data.length
+  const { mean, changed } = difference(now.data, then.data)
+  assert.ok(mean < 1.0, `mean difference per channel is ${mean}`)
+  assert.ok(changed < CHANGED_LIMIT, `${changed} pixels differ by more than 40`)
+})
+
+test("the rekap pin notices a badge that changes colour", async () => {
+  const { data, info } = await decode(await readFile(GOLDEN))
+  const recoloured = Buffer.from(data)
+
+  // Only the red inside the circle of the untouched slot's badge: the shelf has red of its own,
+  // and repainting that as well would be a far bigger change than the one being tried.
+  const cx = 0.24 * info.width
+  const cy = 0.79 * info.height
+  for (let y = Math.floor(cy - 20); y <= cy + 20; y++) {
+    for (let x = Math.floor(cx - 20); x <= cx + 20; x++) {
+      const i = (y * info.width + x) * 3
+      const red = data[i] > 150 && data[i + 1] < 90 && data[i + 2] < 90
+      if (red && Math.hypot(x - cx, y - cy) <= 20) recoloured.set([0x16, 0xa3, 0x4a], i)
+    }
+  }
+
+  const { mean, changed } = difference(recoloured, data)
+  assert.ok(changed >= CHANGED_LIMIT, `only ${changed} pixels differ by more than 40`)
+  // The mean alone would have let it through, which is why the count is there.
   assert.ok(mean < 1.0, `mean difference per channel is ${mean}`)
 })
 
