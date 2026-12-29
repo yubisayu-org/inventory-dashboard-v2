@@ -1,3 +1,10 @@
+/** The server answered and said no, as opposed to an answer that never came. */
+export class HttpError extends Error {
+  constructor(message: string, public status: number) {
+    super(message)
+  }
+}
+
 /**
  * Drop-in replacement for `fetch().then(r => r.json())` with:
  *   - AbortController-backed timeout (default 30s)
@@ -25,7 +32,7 @@ export async function fetchJson<T = unknown>(
         : null
 
     if (!res.ok || errorMsg) {
-      throw new Error(errorMsg ?? `HTTP ${res.status}`)
+      throw new HttpError(errorMsg ?? `HTTP ${res.status}`, res.status)
     }
     return body as T
   } catch (err) {

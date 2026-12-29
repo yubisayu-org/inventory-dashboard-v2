@@ -11,6 +11,7 @@ import { productCountText } from "@/lib/product-list-items"
 import { useModalDismiss } from "@/hooks/useModalDismiss"
 import SearchableSelect from "@/components/SearchableSelect"
 import Button from "@/components/Button"
+import { useProductPhoto } from "@/components/product-photos/ProductPhotoButton"
 
 const inputCls =
   "w-full border border-cream-border rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-brand/30 focus:border-brand transition-colors disabled:opacity-50"
@@ -182,8 +183,10 @@ export async function unlinkFamily(family: FamilyMeta, onDone: () => void): Prom
   }
 }
 
-export function FamilyMenu({ family, onEdit, onChanged }: {
+export function FamilyMenu({ family, mainProductId, onEdit, onChanged }: {
   family: FamilyMeta
+  /** The plain product heading the family, which has no row of its own to hold a camera. */
+  mainProductId?: number
   onEdit: (focus: "name" | "store") => void
   /** After "Unlink all" succeeded: refetch. */
   onChanged: () => void
@@ -194,6 +197,7 @@ export function FamilyMenu({ family, onEdit, onChanged }: {
   const btnRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const WIDTH = 200
+  const photo = useProductPhoto(mainProductId)
 
   const position = useCallback(() => {
     const r = btnRef.current?.getBoundingClientRect()
@@ -256,6 +260,9 @@ export function FamilyMenu({ family, onEdit, onChanged }: {
         >
           <button type="button" className={itemCls} onClick={() => { setOpen(false); onEdit("name") }}>Rename family</button>
           <button type="button" className={itemCls} onClick={() => { setOpen(false); onEdit("store") }}>Change store</button>
+          {photo && (
+            <button type="button" className={`${itemCls} disabled:opacity-50`} disabled={photo.waiting} onClick={() => { setOpen(false); photo.run() }}>{photo.label}</button>
+          )}
           <div className="my-1 h-px bg-cream-border" />
           <button type="button" className={`${itemCls} text-red-600 hover:text-red-700`} onClick={unlinkAll}>Unlink all variants</button>
         </div>
