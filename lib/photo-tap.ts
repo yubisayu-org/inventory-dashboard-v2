@@ -38,3 +38,18 @@ export function nearestSpot<T extends Point>(
   }
   return nearest
 }
+
+/**
+ * The spot a product would share if it were put on `spot`: only when another product is
+ * already there. A tap is matched to a spot before the product is known, so the spot may
+ * turn out to hold nothing but the product's own mark.
+ */
+export function sharedSpot(
+  productId: number,
+  spot: Point | null,
+  marks: (Point & { productId: number })[],
+): Point | null {
+  if (!spot) return null
+  const taken = marks.some((m) => m.productId !== productId && m.x === spot.x && m.y === spot.y)
+  return taken ? { x: spot.x, y: spot.y } : null
+}
