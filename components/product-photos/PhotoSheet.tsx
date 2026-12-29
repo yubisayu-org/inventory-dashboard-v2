@@ -23,7 +23,10 @@ interface Point { x: number; y: number }
 /** A tap that landed on a dot, waiting for the tags that will tell the products there apart. */
 interface Joining {
   product: Product
+  /** The dot's own position, which the mark takes when it joins. */
   point: Point
+  /** Where she tapped, for a product that is only close to the dot and not on it. */
+  tapped: Point
   tag: string
   /** The mark already there, when it has no tag yet. */
   untagged: { product: Product; tag: string } | null
@@ -71,7 +74,8 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
 }) {
   const [board, setBoard] = useState<BoardPhoto | null>(null)
   const [suggestions, setSuggestions] = useState<Product[]>([])
-  const [imageReady, setImageReady] = useState(false)
+  const [image, setImage] = useState<"loading" | "ready" | "failed">("loading")
+  const [imageTries, setImageTries] = useState(0)
   const [searching, setSearching] = useState(false)
   const [armed, setArmed] = useState<Product | null>(null)
   const [joining, setJoining] = useState<Joining | null>(null)
@@ -170,11 +174,11 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
   }
 
   function tapPhoto(e: React.MouseEvent<HTMLImageElement>) {
-    if (!armed || joining || busy || !board || !imageReady) return
+    if (!armed || joining || busy || image !== "ready") return
     const box = e.currentTarget.getBoundingClientRect()
+    const point = tapToPoint(e.clientX, e.clientY, box)
     const own = marks.find((m) => m.productId === armed.id)
     const others = marks.filter((m) => m.productId !== armed.id)
-    const guess = guessTag(armed.name, armed.variantLabel)
 
     const spot = nearestSpot(e.clientX, e.clientY, box, others, JOIN_REACH)
     if (spot) {
@@ -184,7 +188,8 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
       setJoining({
         product: armed,
         point: { x: spot.x, y: spot.y },
-        tag: own?.tag || guess,
+        tapped: point,
+        tag: own?.tag || guessTag(armed.name, armed.variantLabel),
         untagged: untagged
           ? { product: productOf(untagged), tag: guessTag(untagged.name, untagged.variantLabel) }
           : null,
@@ -192,8 +197,13 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
       return
     }
 
-    const point = tapToPoint(e.clientX, e.clientY, box)
-    void run(() => putMark(armed.id, point, own ? undefined : guess))
+    placeAlone(armed, point)
+  }
+
+  function placeAlone(product: Product, point: Point) {
+    const moving = marks.some((m) => m.productId === product.id)
+    const tag = moving ? undefined : guessTag(product.name, product.variantLabel)
+    void run(() => putMark(product.id, point, tag))
   }
 
   function join(e: React.FormEvent) {
@@ -289,8 +299,17 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
               value={joining.tag}
               onChange={(tag) => setJoining({ ...joining, tag })}
             />
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               <Button type="button" variant="secondary" disabled={busy} onClick={disarm} className="min-h-11 md:min-h-0">Cancel</Button>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => placeAlone(joining.product, joining.tapped)}
+                className="min-h-11 md:min-h-0"
+              >
+                Place separately
+              </Button>
               <Button
                 type="submit"
                 disabled={busy || !joining.tag.trim() || (joining.untagged !== null && !joining.untagged.tag.trim())}
@@ -303,7 +322,10 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
         ) : armed && (
           <div className="shrink-0 pl-5 pr-3 py-2 border-b border-cream-border bg-brand-light flex items-center gap-2">
             <p role="status" className="flex-1 min-w-0 text-sm text-foreground break-words">
-              {busy ? "Saving…" : <>Tap the photo where <strong>{armed.name}</strong> sits</>}
+              {busy ? "Saving…"
+                : image === "loading" ? "Loading the photo…"
+                : image === "failed" ? "The photo could not be loaded"
+                : <>Tap the photo where <strong>{armed.name}</strong> sits</>}
             </p>
             <Button variant="secondary" disabled={busy} onClick={disarm} className="shrink-0 min-h-11 md:min-h-0">Cancel</Button>
           </div>
@@ -320,20 +342,21 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
               <div className="flex flex-col gap-4 min-w-0">
                 {/* This box is exactly the picture, with no border or padding of its own:
                     a mark is a share of it, both when it is tapped and when it is drawn. */}
-                <div className="relative">
+                <div className={image === "failed" ? "hidden" : "relative"}>
                   {/* eslint-disable-next-line @next/next/no-img-element -- our own stored
                       photo, behind the sign-in; next/image could not fetch it. */}
                   <img
                     ref={imageRef}
-                    src={`${url}/image?size=full`}
+                    // A new address each try, or the browser may not ask for it again.
+                    src={`${url}/image?size=full${imageTries > 0 ? `&try=${imageTries}` : ""}`}
                     width={photo.width}
                     height={photo.height}
                     alt=""
-                    onLoad={() => setImageReady(true)}
-                    onError={() => setError("The photo could not be loaded")}
+                    onLoad={() => setImage("ready")}
+                    onError={() => setImage("failed")}
                     onClick={tapPhoto}
                     className={`block w-full h-auto rounded-xl bg-surface-sunken touch-manipulation ${
-                      armed ? "cursor-crosshair ring-2 ring-brand" : ""
+                      armed && image === "ready" ? "cursor-crosshair ring-2 ring-brand" : ""
                     }`}
                   />
                   {marks.map((m) => (
@@ -347,6 +370,18 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                     />
                   ))}
                 </div>
+                {image === "failed" && (
+                  <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 flex items-center justify-between gap-3 text-sm text-red-700">
+                    The photo could not be loaded.
+                    <Button
+                      variant="secondary"
+                      onClick={() => { setImage("loading"); setImageTries(imageTries + 1) }}
+                      className="shrink-0 min-h-11 md:min-h-0"
+                    >
+                      Try again
+                    </Button>
+                  </div>
+                )}
 
                 {/* ── Order controls: start ── what to send the seller and her answer go here. */}
                 <section aria-label="Order" className="empty:hidden" />
@@ -419,7 +454,17 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                   </Button>
                   {searching && (
                     // The picker is sized for a mouse; here it is used with a thumb.
-                    <div className="[&_button]:min-h-11 md:[&_button]:min-h-0 [&_input]:min-h-11 md:[&_input]:min-h-0 [&_input]:text-base md:[&_input]:text-sm">
+                    <div
+                      // The search matches its words as one phrase, so a name typed after the
+                      // store would find nothing. Selected, the store gives way to what she types.
+                      onFocus={(e) => {
+                        const field = e.target
+                        if (!(field instanceof HTMLInputElement) || field.value !== photo.store) return
+                        // After the tap that focused it, which would put the cursor back.
+                        setTimeout(() => field.select())
+                      }}
+                      className="[&_button]:min-h-11 md:[&_button]:min-h-0 [&_input]:min-h-11 md:[&_input]:min-h-0 [&_input]:text-base md:[&_input]:text-sm"
+                    >
                       <ProductSearchPicker
                         initialQuery={photo.store}
                         alreadyAddedIds={new Set(marks.map((m) => m.productId))}
