@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import sql from "../db-pool"
 import { deleteProduct } from "./catalog"
 import {
-  createPhoto, getPhoto, updatePhoto, deletePhoto, setMark, setMarkTag, removeMark, getMarksByProduct,
+  createPhoto, getPhoto, updatePhoto, deletePhoto, setMark, setMarkTag, removeMark, getMarksByProduct, getLineMarks,
   MarkTakenError, PhotoBusyError, ProductMarkedError, TagNeededError,
 } from "./product-photos"
 
@@ -252,4 +252,20 @@ test("public roles cannot read the new tables", async () => {
       assert.equal(t.ok, false, `${role} ${table}`)
     }
   }
+})
+
+test("a list learns each marked product's photo, and whether that photo is for Chat Order", async () => {
+  const photo = await makePhoto()
+  const marked = await makeProduct()
+  const unmarked = await makeProduct()
+  const mark = await setMark({ photoId: photo.id, productId: marked, x: 0.5, y: 0.5 })
+
+  let lines = await getLineMarks()
+  assert.deepEqual(lines[marked], { photoId: photo.id, v: mark.v, label: "chat" })
+  assert.equal(lines[unmarked], undefined)
+
+  // The label is the photo's, so moving the photo to Store Order moves its products with it.
+  await updatePhoto(photo.id, { label: "store" })
+  lines = await getLineMarks()
+  assert.equal(lines[marked].label, "store")
 })

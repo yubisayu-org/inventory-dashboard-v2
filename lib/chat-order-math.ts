@@ -138,3 +138,14 @@ export function groupBoard(photos: BoardPhoto[]): { store: string; photos: Board
       ),
     }))
 }
+
+/**
+ * The lines whose product is marked on a Chat Order photo. They belong to that tab, so the
+ * Store Order list leaves them out. A product on a Store Order photo, or on none, is not one.
+ */
+export function chatLines<T extends { productId: number }>(
+  lines: T[],
+  marks: Record<number, { label: string } | undefined>,
+): T[] {
+  return lines.filter((line) => marks[line.productId]?.label === "chat")
+}
