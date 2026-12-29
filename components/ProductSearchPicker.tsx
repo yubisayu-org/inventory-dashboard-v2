@@ -2,21 +2,30 @@
 
 import { useEffect, useState } from "react"
 
-interface Product { id: number; name: string; store: string; price: number }
+interface Product { id: number; name: string; store: string; price: number; toMark?: boolean }
+
+const DEFAULT_SEARCH_URL = "/api/whatsapp/sends/search-products"
 
 export default function ProductSearchPicker({
   alreadyAddedIds,
   onPick,
   initialQuery = "",
+  searchUrl = DEFAULT_SEARCH_URL,
 }: {
   alreadyAddedIds: Set<number>
   onPick: (product: Product) => Promise<void> | void
   /** What the search starts on, such as the store a photo was taken in. */
   initialQuery?: string
+  /**
+   * Where the search is asked, with any parameters of its own already on it. An answer may
+   * flag a product `toMark` and say there is `more` than it lists; the default one does neither.
+   */
+  searchUrl?: string
 }) {
   const [query, setQuery] = useState(initialQuery)
   const [results, setResults] = useState<Product[]>([])
   const [loading, setLoading] = useState(false)
+  const [more, setMore] = useState(false)
   // A double-click (or a slow round trip + a second, impatient click) must
   // not fire two attach requests for the same product before the first one
   // lands: alreadyAddedIds only greys a product out AFTER the attach
@@ -32,20 +41,22 @@ export default function ProductSearchPicker({
   useEffect(() => {
     if (query.trim().length < 2) {
       setResults([])
+      setMore(false)
       return
     }
     const handle = setTimeout(async () => {
       setLoading(true)
       try {
-        const res = await fetch(`/api/whatsapp/sends/search-products?q=${encodeURIComponent(query)}`)
+        const res = await fetch(`${searchUrl}${searchUrl.includes("?") ? "&" : "?"}q=${encodeURIComponent(query)}`)
         const data = await res.json()
         setResults(data.products ?? [])
+        setMore(data.more === true)
       } finally {
         setLoading(false)
       }
     }, 300)
     return () => clearTimeout(handle)
-  }, [query])
+  }, [query, searchUrl])
 
   async function handlePick(p: Product) {
     if (pickingId !== null) return // a pick is already in flight — ignore re-entrant clicks
@@ -81,6 +92,7 @@ export default function ProductSearchPicker({
               }`}
             >
               <span className="flex-1">{p.name}</span>
+              {p.toMark && <span className="shrink-0 rounded bg-brand-light px-1.5 py-0.5 text-[10px] font-bold uppercase text-brand">to buy</span>}
               <span className="text-muted">{p.store}</span>
               <span className="text-muted">Rp {p.price.toLocaleString("id-ID")}</span>
               {already && <span className="text-[10px] font-bold uppercase">added</span>}
@@ -89,6 +101,7 @@ export default function ProductSearchPicker({
           )
         })}
       </div>
+      {more && <p className="text-xs text-faint">More match than are listed. Type a word from the name, or its code.</p>}
     </div>
   )
 }
