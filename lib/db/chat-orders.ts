@@ -58,25 +58,52 @@ async function openLines(event: string): Promise<OpenLine[]> {
      ORDER BY co.id, l.id`
 }
 
+/**
+ * How much waits on a seller's answer, by trip and product: the same lines the board counts.
+ * It can be more than is still to buy, so whoever shows it caps it at that, as the board does.
+ */
+export async function openSentByProduct(
+  db: DBExecutor = sql,
+): Promise<{ event: string; productId: number; qty: number }[]> {
+  const rows = await db<{ event: string; productId: number; qty: number }[]>`
+    SELECT co.event, l.product_id AS "productId", SUM(l.qty_sent)::int AS qty
+      FROM chat_orders co
+      JOIN chat_order_lines l ON l.chat_order_id = co.id AND l.qty_confirmed IS NULL
+     WHERE co.answered_at IS NULL
+     GROUP BY co.event, l.product_id`
+  return rows.map((r) => ({ ...r }))
+}
+
 async function pendingByProduct(event: string): Promise<Map<number, number>> {
   // Asked for no event, getShoppingList answers for all of them.
   if (!event) return new Map()
   return new Map((await getShoppingList(event)).map((item) => [item.productId, item.totalUnits]))
 }
 
-/** `event` empty: no numbers (every pending is 0). */
+/**
+ * `event` empty: no numbers (every pending is 0).
+ *
+ * `orOpen`: besides the photos with `label`, those that have an order open for the event. A
+ * photo moved to the other label while its order is open can then still be answered.
+ */
 export async function getBoard(
   event: string,
-  filter: { label?: PhotoLabel; photoId?: number } = {},
+  filter: { label?: PhotoLabel; orOpen?: boolean; photoId?: number } = {},
 ): Promise<BoardPhoto[]> {
   const label = filter.label ?? null
   const photoId = filter.photoId ?? null
+  // The same photos for both queries below, which each call the table ph.
+  const wanted = () => sql`
+    (${label}::text IS NULL OR ph.label = ${label}
+      OR (${filter.orOpen ?? false}::boolean AND EXISTS (
+            SELECT 1 FROM chat_orders co
+             WHERE co.photo_id = ph.id AND co.event = ${event} AND co.answered_at IS NULL)))
+    AND (${photoId}::int IS NULL OR ph.id = ${photoId})`
   const [photos, markRows, unmarked] = await Promise.all([
     sql<PhotoInfo[]>`
-      SELECT id, store, label, width, height FROM product_photos
-       WHERE (${label}::text IS NULL OR label = ${label})
-         AND (${photoId}::int IS NULL OR id = ${photoId})
-       ORDER BY id DESC`,
+      SELECT ph.id, ph.store, ph.label, ph.width, ph.height FROM product_photos ph
+       WHERE ${wanted()}
+       ORDER BY ph.id DESC`,
     sql<(Omit<BoardMark, "v" | "pending" | "withSeller" | "toOrder"> & { photoId: number; changedAt: Date })[]>`
       SELECT m.photo_id AS "photoId", m.product_id AS "productId", p.name,
              p.variant_label AS "variantLabel", p.family_id AS "familyId",
@@ -84,8 +111,7 @@ export async function getBoard(
         FROM product_photo_marks m
         JOIN product_photos ph ON ph.id = m.photo_id
         JOIN products p ON p.id = m.product_id
-       WHERE (${label}::text IS NULL OR ph.label = ${label})
-         AND (${photoId}::int IS NULL OR ph.id = ${photoId})
+       WHERE ${wanted()}
        ORDER BY m.id`,
     // Marked on no photo at all, not just none of these: a colour that has a picture of its
     // own will be asked for there.

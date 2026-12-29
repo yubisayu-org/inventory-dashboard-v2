@@ -275,7 +275,7 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [oosConfirmOpen, setOosConfirmOpen] = useState(false)
-  const { marks, withSeller, toMark, reloadMarks, reloadBoard } = useStoreOrderPhotos(selectedEvent)
+  const { marks, withSeller, toMark, reloadMarks, reloadStorePhotos, reloadWithSeller } = useStoreOrderPhotos()
   const [addingPhotos, setAddingPhotos] = useState(false)
   const [listingToMark, setListingToMark] = useState(false)
   const [openPhoto, setOpenPhoto] = useState<{ id: number; event: string } | null>(null)
@@ -311,8 +311,7 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
   // Silent so the open modal isn't unmounted by the TableSkeleton fallback.
   function handleBoughtSuccess() {
     fetchItems(selectedEvent || undefined, true)
-    // No more can be with a seller than is still to buy, so that figure may have gone down.
-    if (withSeller.size > 0) void reloadBoard()
+    void reloadWithSeller()
   }
 
   // Whether something was saved in the photo sheet that the list has not been loaded since.
@@ -321,7 +320,8 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
   /** The list too when something was saved, since a seller's answer marks pieces as bought. */
   function refreshAfterPhoto() {
     void reloadMarks()
-    void reloadBoard()
+    void reloadStorePhotos()
+    void reloadWithSeller()
     if (!photoChanged.current) return
     photoChanged.current = false
     fetchItems(selectedEvent || undefined, true)
@@ -621,8 +621,8 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
                           {" · "}Rp {fmt(row.item.price)}
                           {row.item.valas > 0 && ` · ${row.item.currency} ${fmt(row.item.valas)}`}
                         </span>
-                        {withSeller.has(row.item.productId) && (
-                          <span className="text-xs text-faint font-normal tabular-nums">{withSeller.get(row.item.productId)} with seller</span>
+                        {withSeller(row.item) > 0 && (
+                          <span className="text-xs text-faint font-normal tabular-nums">{withSeller(row.item)} with seller</span>
                         )}
                       </div>
                     </div>
@@ -727,8 +727,8 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
                               {" · "}Rp {fmt(item.price)}
                               {item.valas > 0 && ` · ${item.currency} ${fmt(item.valas)}`}
                             </div>
-                            {withSeller.has(item.productId) && (
-                              <div className="text-[11px] text-faint font-normal tabular-nums">{withSeller.get(item.productId)} with seller</div>
+                            {withSeller(item) > 0 && (
+                              <div className="text-[11px] text-faint font-normal tabular-nums">{withSeller(item)} with seller</div>
                             )}
                           </div>
                           {/* Match desktop: bold = remaining to buy, faded "/ total" only when partially bought. */}
@@ -784,7 +784,7 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
 
       {addingPhotos && (
         // It closes itself once every photo is up, and stays open for the ones that failed.
-        <AddPhotosSheet label="store" onAdded={() => void reloadBoard()} onClose={() => setAddingPhotos(false)} />
+        <AddPhotosSheet label="store" onAdded={() => void reloadStorePhotos()} onClose={() => setAddingPhotos(false)} />
       )}
       {openPhoto && (
         <PhotoSheet

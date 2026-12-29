@@ -17,9 +17,11 @@ export async function GET(req: NextRequest) {
   const event = req.nextUrl.searchParams.get("event") ?? ""
   const label = req.nextUrl.searchParams.get("label") || undefined
   if (label !== undefined && !isLabel(label)) return badRequest("label must be chat or store")
+  // With a label: also the photos of the other one that have an order open for the event.
+  const orOpen = req.nextUrl.searchParams.get("open") === "1"
 
   try {
-    const photos = await getBoard(event, { label })
+    const photos = await getBoard(event, { label, orOpen })
     return NextResponse.json({ photos }, { headers: { "Cache-Control": "no-store" } })
   } catch (err) {
     return failed("Failed to load the photos", err)

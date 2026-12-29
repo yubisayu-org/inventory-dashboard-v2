@@ -7,7 +7,7 @@ import type { BoardPhoto, PhotoInfo } from "@/lib/chat-order-math"
 /** Where a product's picture is cut from, and the version of its mark. */
 export interface LineMark { photoId: number; v: string }
 
-const NONE_WITH_SELLER = new Map<number, number>()
+const lineKey = (line: { event: string; productId: number }) => `${line.event}|${line.productId}`
 
 /** Which products are on a photo, by product id. A failed load leaves what was there. */
 export function useLineMarks() {
@@ -39,47 +39,53 @@ export function useLineMarks() {
 /**
  * What the photos add to the Store Order list. It loads beside the list and never holds it
  * up: when a request here fails, the list is only without its pictures, so nothing is shown.
+ * None of it depends on the trip chosen, since the list also shows all trips at once.
  */
-export function useStoreOrderPhotos(event: string) {
+export function useStoreOrderPhotos() {
   const { marks, reloadMarks } = useLineMarks()
-  // With the trip it was loaded for, so that one trip's pieces are never shown under another's.
-  const [board, setBoard] = useState<{ event: string; photos: BoardPhoto[] } | null>(null)
+  const [storePhotos, setStorePhotos] = useState<BoardPhoto[]>([])
+  const [sent, setSent] = useState<Map<string, number>>(new Map())
   // Only the latest load may be kept: an earlier one can arrive after it.
-  const boardLoads = useRef(0)
+  const photoLoads = useRef(0)
+  const sentLoads = useRef(0)
 
-  const reloadBoard = useCallback(async () => {
-    const turn = ++boardLoads.current
+  const reloadStorePhotos = useCallback(async () => {
+    const turn = ++photoLoads.current
     try {
-      // A trip's answer covers every photo, so it also says which store photos have no marks.
-      const { photos } = await fetchJson<{ photos: BoardPhoto[] }>(
-        event ? `/api/product-photos?event=${encodeURIComponent(event)}` : "/api/product-photos?label=store")
-      if (turn === boardLoads.current) setBoard({ event, photos })
+      const { photos } = await fetchJson<{ photos: BoardPhoto[] }>("/api/product-photos?label=store")
+      if (turn === photoLoads.current) setStorePhotos(photos)
     } catch (err) {
       console.error("Failed to load the photos for the list:", err)
     }
-  }, [event])
+  }, [])
+
+  const reloadWithSeller = useCallback(async () => {
+    const turn = ++sentLoads.current
+    try {
+      const { withSeller } = await fetchJson<{ withSeller: { event: string; productId: number; qty: number }[] }>(
+        "/api/product-photos/with-seller")
+      if (turn === sentLoads.current) setSent(new Map(withSeller.map((s) => [lineKey(s), s.qty])))
+    } catch (err) {
+      console.error("Failed to load what is with the sellers:", err)
+    }
+  }, [])
 
   useEffect(() => {
-    void reloadBoard()
-    return () => { boardLoads.current++ }
-  }, [reloadBoard])
+    void reloadStorePhotos()
+    void reloadWithSeller()
+    return () => { photoLoads.current++; sentLoads.current++ }
+  }, [reloadStorePhotos, reloadWithSeller])
 
-  /** Pieces waiting on a seller's answer, by product id. Always empty without a trip. */
-  const withSeller = useMemo(() => {
-    if (!event || board?.event !== event) return NONE_WITH_SELLER
-    return new Map(board.photos.flatMap((p) => p.marks)
-      .filter((m) => m.withSeller > 0)
-      .map((m) => [m.productId, m.withSeller]))
-  }, [board, event])
+  /** A line's pieces waiting on a seller's answer, never more than it has left to buy, as on the board. */
+  const withSeller = (line: { event: string; productId: number; totalUnits: number }) =>
+    Math.min(sent.get(lineKey(line)) ?? 0, line.totalUnits)
 
   const toMark = useMemo(
-    () => (board?.photos ?? [])
-      .filter((p) => p.photo.label === "store" && p.marks.length === 0)
-      .map((p) => p.photo),
-    [board],
+    () => storePhotos.filter((p) => p.marks.length === 0).map((p) => p.photo),
+    [storePhotos],
   )
 
-  return { marks, withSeller, toMark, reloadMarks, reloadBoard }
+  return { marks, withSeller, toMark, reloadMarks, reloadStorePhotos, reloadWithSeller }
 }
 
 /** The piece of the photo where the product sits. Tapping it opens the whole photo. */

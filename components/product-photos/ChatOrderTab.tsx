@@ -5,10 +5,11 @@ import Button from "@/components/Button"
 import EventSelect from "@/components/EventSelect"
 import { useSheetOptions } from "@/hooks/useSheetOptions"
 import { fetchJson } from "@/lib/api-fetch"
-import { groupBoard, spotsOf, type BoardPhoto, type Spot } from "@/lib/chat-order-math"
+import { groupBoard, spotsOf, type BoardPhoto } from "@/lib/chat-order-math"
 import AddPhotosSheet from "./AddPhotosSheet"
 import OrderControls, { ShareButton } from "./OrderControls"
 import PhotoSheet from "./PhotoSheet"
+import SpotBadge from "./SpotBadge"
 
 /** The photos she orders from by chat, each with how many to buy of what is on it. */
 export default function ChatOrderTab({ event, onEventChange }: {
@@ -28,7 +29,8 @@ export default function ChatOrderTab({ event, onEventChange }: {
     const turn = ++loads.current
     try {
       const { photos } = await fetchJson<{ photos: BoardPhoto[] }>(
-        `/api/product-photos?event=${encodeURIComponent(event)}&label=chat`)
+        // And any moved to Store Order while its order waits, or that could not be answered here.
+        `/api/product-photos?event=${encodeURIComponent(event)}&label=chat&open=1`)
       if (turn !== loads.current) return
       setLoaded({ event, photos })
       setError(null)
@@ -83,7 +85,8 @@ export default function ChatOrderTab({ event, onEventChange }: {
       ) : (
         <div className="flex flex-col gap-6">
           {groupBoard(photos).map(({ store, photos: own }) => {
-            const toShare = own.filter((p) => p.toOrderTotal > 0).map((p) => p.photo.id)
+            // A photo that is here only for its open order is bought from the list, not shared.
+            const toShare = own.filter((p) => p.photo.label === "chat" && p.toOrderTotal > 0).map((p) => p.photo.id)
             return (
               <section key={store} aria-label={store}>
                 <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -168,6 +171,7 @@ function PhotoCard({ board, event, onOpen, onChanged }: {
         )}
       </button>
 
+      {photo.label === "store" && <p className="text-xs text-muted">In Store Order</p>}
       {event && marks.length > 0 && (
         <p className="text-sm font-semibold text-foreground tabular-nums">{toOrderTotal} to buy</p>
       )}
@@ -179,40 +183,5 @@ function PhotoCard({ board, event, onOpen, onChanged }: {
       ))}
       <OrderControls board={board} event={event} onChanged={onChanged} />
     </article>
-  )
-}
-
-/**
- * What the shared picture will show at a spot, laid over the small photo. Like the picture's
- * own badges it is pulled in from the edge, so a number near one is not cut off.
- */
-function SpotBadge({ spot }: { spot: Spot }) {
-  const lines = spot.lines.map(({ tag, count }) => `${tag} × ${count}`)
-  const isNumber = spot.number !== null
-  const halfWidth = isNumber ? "0.875rem" : `${(Math.max(...lines.map((l) => l.length)) + 2) / 2}ch`
-  const halfHeight = isNumber ? "0.875rem" : `${lines.length * 0.6875}rem`
-
-  return (
-    <span
-      style={{
-        left: `clamp(${halfWidth}, ${spot.x * 100}%, 100% - ${halfWidth})`,
-        top: `clamp(${halfHeight}, ${spot.y * 100}%, 100% - ${halfHeight})`,
-      }}
-      className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 text-xs font-bold text-white tabular-nums"
-    >
-      {isNumber ? (
-        <span className="flex h-7 min-w-7 items-center justify-center rounded-full border-2 border-white bg-red-600 px-1 text-sm shadow">
-          {spot.number}
-        </span>
-      ) : (
-        <span className="flex flex-col gap-0.5">
-          {lines.map((line) => (
-            <span key={line} className="whitespace-nowrap rounded border border-white bg-red-600 px-1.5 text-center leading-[1.125rem] shadow">
-              {line}
-            </span>
-          ))}
-        </span>
-      )}
-    </span>
   )
 }

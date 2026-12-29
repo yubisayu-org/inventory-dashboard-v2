@@ -2,32 +2,33 @@ import { test, before, after } from "node:test"
 import assert from "node:assert/strict"
 import sql from "../db-pool"
 import type { BoardPhoto } from "../chat-order-math"
-import { createPhoto, setMark } from "./product-photos"
+import { createPhoto, setMark, updatePhoto } from "./product-photos"
 import { markProductBought } from "./shopping-list"
 import {
-  answerSent, familySuggestions, getBoard, markSent, undoSent,
+  answerSent, familySuggestions, getBoard, markSent, openSentByProduct, undoSent,
   AlreadyAnsweredError, AnswerTooLargeError, NothingToSendError,
 } from "./chat-orders"
 
 const TAG = `chatordertest${process.hrtime.bigint()}`
 const EVENT = `${TAG}_EV`
+const OTHER_EVENT = `${TAG}_EV2`
 const CUSTOMER = `${TAG}_customer`
 let made = 0
 
 before(async () => {
   await sql`
     INSERT INTO events (name, warehouse_id)
-    SELECT ${EVENT}, id FROM warehouses ORDER BY id LIMIT 1`
+    SELECT name, (SELECT MIN(id) FROM warehouses) FROM UNNEST(${[EVENT, OTHER_EVENT]}::text[]) AS name`
   await sql`INSERT INTO customers (instagram_id) VALUES (${CUSTOMER})`
 })
 
 after(async () => {
   await sql`DELETE FROM product_photos WHERE created_by = ${TAG}`
   await sql`DELETE FROM excess_purchase WHERE event = ${EVENT}`
-  await sql`DELETE FROM orders WHERE event = ${EVENT}`
+  await sql`DELETE FROM orders WHERE event = ANY(${[EVENT, OTHER_EVENT]})`
   await sql`DELETE FROM products WHERE name LIKE ${`${TAG}%`}`
   await sql`DELETE FROM product_families WHERE name LIKE ${`${TAG}%`}`
-  await sql`DELETE FROM events WHERE name = ${EVENT}`
+  await sql`DELETE FROM events WHERE name = ANY(${[EVENT, OTHER_EVENT]})`
   await sql`DELETE FROM customers WHERE instagram_id = ${CUSTOMER}`
   await sql.end()
 })
@@ -38,10 +39,10 @@ const makePhoto = () =>
     width: 1600, height: 1200, createdBy: TAG,
   })
 
-async function order(productId: number, unit: number) {
+async function order(productId: number, unit: number, event = EVENT) {
   await sql`
     INSERT INTO orders (event, customer, product_id, unit_price, unit)
-    VALUES (${EVENT}, ${CUSTOMER}, ${productId}, 1000, ${unit})`
+    VALUES (${event}, ${CUSTOMER}, ${productId}, 1000, ${unit})`
 }
 
 /**
@@ -401,6 +402,57 @@ test("a product moved to another photo is still with the seller, and the answer 
 
   await answerSent(id, answer(bag, 3, 2, 4), "tester")
   assert.deepEqual(await bought(bag), [3, 2, 4])
+})
+
+test("a photo relabelled while its pieces are with the seller still counts them, and the answer still buys them", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester")
+  await updatePhoto(bag.photoId, { label: "store" })
+
+  const photo = await boardOf(bag.photoId)
+  assert.equal(photo.photo.label, "store")
+  assert.deepEqual(perColour(bag, photo, "withSeller"), [3, 2, 4])
+  assert.deepEqual(perColour(bag, photo, "toOrder"), [0, 0, 0])
+
+  await answerSent(id, answer(bag, 3, 1, 4), "tester")
+  assert.deepEqual(await bought(bag), [3, 1, 4])
+})
+
+test("a photo moved to Store Order still shows in Chat Order while its order is open", async () => {
+  const bag = await makeBag()
+  const neverSent = await makePhoto()
+  const { id } = await markSent(bag.photoId, EVENT, "tester")
+  await updatePhoto(bag.photoId, { label: "store" })
+  await updatePhoto(neverSent.id, { label: "store" })
+  const chatOrder = (event: string) => getBoard(event, { label: "chat", orOpen: true })
+
+  const photo = (await chatOrder(EVENT)).find((p) => p.photo.id === bag.photoId)
+  assert.ok(photo)
+  assert.equal(photo.openSent[0].id, id)
+  assert.equal(photo.marks.length, 3, "its marks come with it")
+  assert.ok(!(await chatOrder(EVENT)).some((p) => p.photo.id === neverSent.id))
+  assert.ok(!(await chatOrder(OTHER_EVENT)).some((p) => p.photo.id === bag.photoId), "another trip's order")
+  assert.ok(!(await getBoard(EVENT, { label: "chat" })).some((p) => p.photo.id === bag.photoId))
+
+  await answerSent(id, answer(bag, 3, 2, 4), "tester")
+  assert.ok(!(await chatOrder(EVENT)).some((p) => p.photo.id === bag.photoId))
+})
+
+test("pieces with a seller are summed by trip and product, open orders only", async () => {
+  const bag = await makeBag()
+  const answered = await markSent(bag.photoId, EVENT, "tester", { [bag.black]: 1 })
+  await answerSent(answered.id, { confirmed: { [bag.black]: 0 }, receipt: "" }, "tester")
+  await markSent(bag.photoId, EVENT, "tester", { [bag.red]: 2 })
+  await markSent(bag.photoId, EVENT, "tester", { [bag.red]: 1 })
+  await order(bag.red, 4, OTHER_EVENT)
+  await markSent(bag.photoId, OTHER_EVENT, "tester")
+
+  // Other tests' orders are in the answer too, so only this bag's rows are looked at.
+  const own = (await openSentByProduct()).filter((r) => [bag.red, bag.black, bag.white].includes(r.productId))
+  assert.deepEqual(own.sort((a, b) => a.event.localeCompare(b.event)), [
+    { event: EVENT, productId: bag.red, qty: 3 },
+    { event: OTHER_EVENT, productId: bag.red, qty: 4 },
+  ])
 })
 
 test("Sent can be undone until it is answered", async () => {
