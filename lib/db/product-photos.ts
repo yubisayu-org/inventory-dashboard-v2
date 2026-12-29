@@ -1,0 +1,222 @@
+import sql from "../db-pool"
+import type { DBExecutor } from "./actor"
+import { tsToString } from "./helpers"
+
+export type PhotoLabel = "chat" | "store"
+
+export interface ProductPhoto {
+  id: number
+  store: string
+  label: PhotoLabel
+  imagePath: string
+  thumbPath: string
+  width: number
+  height: number
+  createdAt: string
+}
+
+export interface PhotoMark {
+  photoId: number
+  productId: number
+  x: number
+  y: number
+  tag: string
+  updatedAt: string
+}
+
+export class MarkTakenError extends Error {
+  constructor(public photoId: number) {
+    super("This product is already marked on another photo.")
+  }
+}
+
+export class PhotoBusyError extends Error {
+  constructor() {
+    super("This photo has an order waiting for the seller's answer.")
+  }
+}
+
+export class ProductMarkedError extends Error {
+  constructor() {
+    super("This product is marked on a photo. Remove its mark first.")
+  }
+}
+
+export class TagNeededError extends Error {
+  constructor() {
+    super("Marks that share a spot each need a tag.")
+  }
+}
+
+const MAX_TAG_LENGTH = 12
+
+const cleanTag = (tag: string) => tag.trim().slice(0, MAX_TAG_LENGTH).trim()
+
+function mapPhotoRow(r: Record<string, unknown>): ProductPhoto {
+  return {
+    id: r.id as number,
+    store: r.store as string,
+    label: r.label as PhotoLabel,
+    imagePath: r.image_path as string,
+    thumbPath: r.thumb_path as string,
+    width: r.width as number,
+    height: r.height as number,
+    createdAt: tsToString(r.created_at as Date | null),
+  }
+}
+
+function mapMarkRow(r: Record<string, unknown>): PhotoMark {
+  return {
+    photoId: r.photo_id as number,
+    productId: r.product_id as number,
+    x: r.point_x as number,
+    y: r.point_y as number,
+    tag: r.tag as string,
+    // A mark never changed since it was made was last changed when it was made.
+    updatedAt: tsToString((r.updated_at ?? r.created_at) as Date | null),
+  }
+}
+
+export async function createPhoto(
+  input: {
+    store: string
+    label: PhotoLabel
+    imagePath: string
+    thumbPath: string
+    width: number
+    height: number
+    createdBy: string
+  },
+  db: DBExecutor = sql,
+): Promise<ProductPhoto> {
+  const [r] = await db`
+    INSERT INTO product_photos (store, label, image_path, thumb_path, width, height, created_by)
+    VALUES (${input.store}, ${input.label}, ${input.imagePath}, ${input.thumbPath},
+            ${input.width}, ${input.height}, ${input.createdBy})
+    RETURNING *`
+  return mapPhotoRow(r)
+}
+
+export async function getPhoto(id: number, db: DBExecutor = sql): Promise<ProductPhoto | null> {
+  const [r] = await db`SELECT * FROM product_photos WHERE id = ${id}`
+  return r ? mapPhotoRow(r) : null
+}
+
+export async function updatePhoto(
+  id: number,
+  patch: { label?: PhotoLabel; store?: string },
+  db: DBExecutor = sql,
+): Promise<ProductPhoto> {
+  const [r] = await db`
+    UPDATE product_photos
+       SET label = COALESCE(${patch.label ?? null}, label),
+           store = COALESCE(${patch.store ?? null}, store),
+           updated_at = NOW()
+     WHERE id = ${id}
+    RETURNING *`
+  if (!r) throw new Error("Photo not found.")
+  return mapPhotoRow(r)
+}
+
+/**
+ * Holds the photo until the transaction ends, so two writes to its marks (or a delete and a
+ * sent order) cannot each pass a check the other is about to break. Outside a transaction
+ * the lock is released at once, so callers that need it run inside `withActor`.
+ */
+async function lockPhoto(id: number, db: DBExecutor): Promise<void> {
+  await db`SELECT id FROM product_photos WHERE id = ${id} FOR UPDATE`
+}
+
+export async function deletePhoto(
+  id: number,
+  db: DBExecutor = sql,
+): Promise<{ imagePath: string; thumbPath: string }> {
+  await lockPhoto(id, db)
+  const open = await db`SELECT 1 FROM chat_orders WHERE photo_id = ${id} AND answered_at IS NULL LIMIT 1`
+  if (open.length > 0) throw new PhotoBusyError()
+  const [r] = await db<{ image_path: string; thumb_path: string }[]>`
+    DELETE FROM product_photos WHERE id = ${id} RETURNING image_path, thumb_path`
+  if (!r) throw new Error("Photo not found.")
+  return { imagePath: r.image_path, thumbPath: r.thumb_path }
+}
+
+/**
+ * Sizes of one shoe sit on one spot, and only their tags tell them apart. So a product that
+ * is joined there needs a tag, and so does everything already on the spot.
+ */
+async function assertSpotTagged(
+  mark: { photoId: number; productId: number; x: number; y: number; tag: string },
+  db: DBExecutor,
+): Promise<void> {
+  const others = await db<{ tag: string }[]>`
+    SELECT tag FROM product_photo_marks
+     WHERE photo_id = ${mark.photoId} AND product_id <> ${mark.productId}
+       AND point_x = ${mark.x} AND point_y = ${mark.y}`
+  if (others.length > 0 && (!mark.tag || others.some((o) => !o.tag))) throw new TagNeededError()
+}
+
+/** Marks the product on the photo, or moves the mark it already has. */
+export async function setMark(
+  input: { photoId: number; productId: number; x: number; y: number; tag?: string; move?: boolean },
+  db: DBExecutor = sql,
+): Promise<PhotoMark> {
+  const { photoId, productId, x, y, move = false } = input
+  await lockPhoto(photoId, db)
+
+  const [existing] = await db<{ photo_id: number; tag: string }[]>`
+    SELECT photo_id, tag FROM product_photo_marks WHERE product_id = ${productId}`
+  if (existing && existing.photo_id !== photoId && !move) throw new MarkTakenError(existing.photo_id)
+
+  const tag = input.tag !== undefined ? cleanTag(input.tag) : existing?.tag ?? ""
+  await assertSpotTagged({ photoId, productId, x, y, tag }, db)
+
+  // The WHERE repeats the one-photo rule, for a mark made elsewhere since it was read above.
+  const [r] = await db`
+    INSERT INTO product_photo_marks AS m (photo_id, product_id, point_x, point_y, tag)
+    VALUES (${photoId}, ${productId}, ${x}, ${y}, ${tag})
+    ON CONFLICT (product_id) DO UPDATE
+       SET photo_id = EXCLUDED.photo_id, point_x = EXCLUDED.point_x, point_y = EXCLUDED.point_y,
+           tag = EXCLUDED.tag, updated_at = NOW()
+     WHERE m.photo_id = EXCLUDED.photo_id OR ${move}::boolean
+    RETURNING *`
+  if (!r) {
+    const [taken] = await db<{ photo_id: number }[]>`
+      SELECT photo_id FROM product_photo_marks WHERE product_id = ${productId}`
+    throw new MarkTakenError(taken.photo_id)
+  }
+  return mapMarkRow(r)
+}
+
+/** Change a mark's tag only. Emptying it is refused with TagNeededError while another mark shares its spot. */
+export async function setMarkTag(
+  photoId: number,
+  productId: number,
+  tag: string,
+  db: DBExecutor = sql,
+): Promise<PhotoMark> {
+  await lockPhoto(photoId, db)
+  const [mark] = await db<{ point_x: number; point_y: number }[]>`
+    SELECT point_x, point_y FROM product_photo_marks
+     WHERE photo_id = ${photoId} AND product_id = ${productId}`
+  if (!mark) throw new Error("Mark not found.")
+
+  const cleaned = cleanTag(tag)
+  // Only an emptied tag can break a shared spot: any other leaves this mark tagged.
+  if (!cleaned) {
+    await assertSpotTagged({ photoId, productId, x: mark.point_x, y: mark.point_y, tag: cleaned }, db)
+  }
+  const [r] = await db`
+    UPDATE product_photo_marks SET tag = ${cleaned}, updated_at = NOW()
+     WHERE photo_id = ${photoId} AND product_id = ${productId}
+    RETURNING *`
+  return mapMarkRow(r)
+}
+
+export async function removeMark(photoId: number, productId: number, db: DBExecutor = sql): Promise<void> {
+  await db`DELETE FROM product_photo_marks WHERE photo_id = ${photoId} AND product_id = ${productId}`
+}
+
+export async function getMarksByProduct(db: DBExecutor = sql): Promise<Record<number, PhotoMark>> {
+  const rows = await db`SELECT * FROM product_photo_marks`
+  return Object.fromEntries(rows.map((r) => [r.product_id as number, mapMarkRow(r)]))
+}

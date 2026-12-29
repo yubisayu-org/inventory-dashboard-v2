@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { requireSession, requireOwner } from "@/lib/api"
 import {
   deleteProduct, setProductActive, getProduct, setVariantLabel, unlinkFromFamily, withActor,
+  ProductMarkedError,
 } from "@/lib/db"
 import { PricingInputError } from "@/lib/pricing-server"
 import { saveProduct, FamilyStoreError } from "@/lib/product-save-server"
@@ -119,6 +120,10 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
     await withActor(session.user.email, (tx) => deleteProduct(id, tx))
     return NextResponse.json({ success: true })
   } catch (err) {
+    // Marked on a photo: a conflict she can clear, so tell her how.
+    if (err instanceof ProductMarkedError) {
+      return NextResponse.json({ error: err.message }, { status: 409 })
+    }
     console.error("Failed to delete product:", err)
     return NextResponse.json({ error: "Failed to delete product" }, { status: 500 })
   }
