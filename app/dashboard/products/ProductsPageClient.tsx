@@ -20,6 +20,7 @@ import {
 import { LinkVariantsDialog, FamilyMenu, FamilyEditDialog } from "./FamilyDialogs"
 import { MethodPill, SelectBox, chipCls } from "./ProductBits"
 import BulkPriceDialog from "./BulkPriceDialog"
+import ProductPhotoButton, { ProductPhotos } from "@/components/product-photos/ProductPhotoButton"
 import FindVariantsDialog from "./FindVariantsDialog"
 import { knownTargetRows, sharedValas, sharedCurrency, savedMessage } from "@/lib/bulk-preview"
 import { usePaginatedFetch, type PageData } from "@/hooks/usePaginatedFetch"
@@ -240,6 +241,15 @@ export type BulkRequest = { action: "reprice" | "set_valas"; target: BulkTarget 
 // ─── Main component ────────────────────────────────────────────────────────
 
 export default function ProductsPageClient() {
+  // Around the whole page, so that all its photo buttons make one request between them.
+  return (
+    <ProductPhotos>
+      <ProductList />
+    </ProductPhotos>
+  )
+}
+
+function ProductList() {
   // Current page of rows + total — both come from the server now.
   // `data` is the MATCHING products of the page's groups, flat (the mobile cards read it as
   // is); `families` is the meta over all members of every family on the page. The desktop
@@ -2808,6 +2818,7 @@ function ProductActions({
           <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
         </svg>
       </button>
+      <ProductPhotoButton productId={row.id} />
       <button type="button" onClick={handleDelete} disabled={deleting} title="Delete" className="text-faint hover:text-red-500 disabled:opacity-50 transition-colors">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M3 6h18" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
@@ -3657,6 +3668,7 @@ function EditProductModal({
                 </svg>
               </button>
             )}
+            <ProductPhotoButton productId={row.id} disabled={saving} className="inline-flex items-center justify-center h-[38px] border border-cream-border rounded-lg px-3 text-sm text-faint hover:border-brand hover:text-brand disabled:opacity-50 transition-colors" />
             <button type="button" onClick={onCancel} disabled={saving} className="ml-auto px-3 py-1.5 rounded-lg border border-cream-border text-muted text-sm hover:border-brand hover:text-brand disabled:opacity-50 transition-colors">
               Cancel
             </button>

@@ -9,27 +9,40 @@ export interface LineMark { photoId: number; v: string }
 
 const NONE_WITH_SELLER = new Map<number, number>()
 
+/** Which products are on a photo, by product id. A failed load leaves what was there. */
+export function useLineMarks() {
+  const [marks, setMarks] = useState<Record<number, LineMark>>({})
+  // Only the latest load may be kept: an earlier one can arrive after it.
+  const loads = useRef(0)
+
+  const reloadMarks = useCallback(async () => {
+    const turn = ++loads.current
+    try {
+      const answer = await fetchJson<{ marks: Record<number, LineMark> }>("/api/product-photos/marks")
+      if (turn === loads.current) setMarks(answer.marks)
+    } catch (err) {
+      console.error("Failed to load the pictures for the list:", err)
+    }
+  }, [])
+
+  useEffect(() => {
+    void reloadMarks()
+    return () => { loads.current++ }
+  }, [reloadMarks])
+
+  return { marks, reloadMarks }
+}
+
 /**
  * What the photos add to the Store Order list. It loads beside the list and never holds it
  * up: when a request here fails, the list is only without its pictures, so nothing is shown.
  */
 export function useStoreOrderPhotos(event: string) {
-  const [marks, setMarks] = useState<Record<number, LineMark>>({})
+  const { marks, reloadMarks } = useLineMarks()
   // With the trip it was loaded for, so that one trip's pieces are never shown under another's.
   const [board, setBoard] = useState<{ event: string; photos: BoardPhoto[] } | null>(null)
-  // Only the latest load of each may be kept: an earlier one can arrive after it.
-  const markLoads = useRef(0)
+  // Only the latest load may be kept: an earlier one can arrive after it.
   const boardLoads = useRef(0)
-
-  const reloadMarks = useCallback(async () => {
-    const turn = ++markLoads.current
-    try {
-      const answer = await fetchJson<{ marks: Record<number, LineMark> }>("/api/product-photos/marks")
-      if (turn === markLoads.current) setMarks(answer.marks)
-    } catch (err) {
-      console.error("Failed to load the pictures for the list:", err)
-    }
-  }, [])
 
   const reloadBoard = useCallback(async () => {
     const turn = ++boardLoads.current
@@ -42,11 +55,6 @@ export function useStoreOrderPhotos(event: string) {
       console.error("Failed to load the photos for the list:", err)
     }
   }, [event])
-
-  useEffect(() => {
-    void reloadMarks()
-    return () => { markLoads.current++ }
-  }, [reloadMarks])
 
   useEffect(() => {
     void reloadBoard()
