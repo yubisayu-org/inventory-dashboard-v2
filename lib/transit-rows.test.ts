@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import type { ExcessTransitItem } from "./db"
 import {
-  stockDispatchRow, stockArrivalRow, mergeStockRows, stockSelKey, isStockKey, splitSelection,
+  stockDispatchRow, stockArrivalRow, mergeStockRows, stockSelKey, isStockKey, splitSelection, stockLabel,
 } from "./transit-rows"
 
 const x = (over: Partial<ExcessTransitItem>): ExcessTransitItem => ({
@@ -97,4 +97,31 @@ test("a selection splits so no stock line reaches a customer save", () => {
 
 test("only stock ticked leaves nothing for a customer-only action", () => {
   assert.equal(splitSelection([stockDispatchRow(x({}))]).customer.length, 0)
+})
+
+test("stock that belongs to no trip is filed under —, not under nothing", () => {
+  // excess_purchase.event is nullable: stock entered by hand need not name a
+  // trip. Left as it comes, the list groups it under a blank heading and the
+  // search — which lower-cases the trip name — throws on it.
+  assert.equal(stockDispatchRow(x({ event: "" })).event, "—")
+  assert.equal(stockArrivalRow(x({ event: "" })).event, "—")
+  assert.equal(stockDispatchRow(x({ event: null as unknown as string })).event, "—")
+})
+
+test("stock on no trip goes to the bottom of the list", () => {
+  const out = mergeStockRows(
+    [c("EV1", "Popmart", "Hirono")],
+    [c(stockDispatchRow(x({ event: "" })).event, "Popmart", "Labubu Pink")],
+  )
+  assert.deepEqual(out.map((r) => r.event), ["EV1", "—"])
+})
+
+test("the icon's label names the reason in words", () => {
+  assert.equal(stockLabel("overbuy", { overbuy: "Overbuy" }), "Inventory · Overbuy")
+})
+
+test("a reason nobody wrote a label for is shown as it was typed, never as 'undefined'", () => {
+  // The reason column is free text: rows carry values no label map knows.
+  assert.equal(stockLabel("shelf-seed", { overbuy: "Overbuy" }), "Inventory · shelf-seed")
+  assert.equal(stockLabel("", { overbuy: "Overbuy" }), "Inventory")
 })

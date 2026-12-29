@@ -24,6 +24,7 @@ before(async () => {
 
 after(async () => {
   await sql`DELETE FROM excess_purchase WHERE event = ${EVENT}`
+  await sql`DELETE FROM excess_purchase WHERE items = ${`${TAG}_notrip`}`
   await sql`DELETE FROM events WHERE name = ${EVENT}`
   await sql.end()
 })
@@ -52,4 +53,15 @@ test("stock sent with no tracking number is on Other and nowhere else", async ()
 
 test("'all' is the same as no route", async () => {
   assert.equal((await getExcessArrivalPending(EVENT, "all")).length, 3)
+})
+
+test("stock on no trip comes back with an empty trip, never null", async () => {
+  // The column is nullable; the type says string. A null here reaches screens
+  // that sort, group and search by trip name.
+  await sql`
+    INSERT INTO excess_purchase (event, items, unit_buy, unit_dispatch, dispatch_receipt, dispatched_at)
+    VALUES (NULL, ${`${TAG}_notrip`}, 1, 1, ${`CJI-${TAG}`}, NOW())`
+  const row = (await getExcessArrivalPending()).find((r) => r.items === `${TAG}_notrip`)
+  assert.ok(row, "listed when no trip is asked for")
+  assert.equal(row.event, "")
 })

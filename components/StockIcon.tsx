@@ -1,5 +1,6 @@
 import type { ExcessReason } from "@/lib/db"
 import { REASON_LABEL } from "@/app/dashboard/excess-purchase/ExcessTable"
+import { stockLabel } from "@/lib/transit-rows"
 
 /**
  * The mark of a spare-stock line on the Dispatch and Receiving lists: a small
@@ -13,7 +14,7 @@ import { REASON_LABEL } from "@/app/dashboard/excess-purchase/ExcessTable"
  * Not the parcel cube: Receiving already uses that for "mark arrived".
  */
 export default function StockIcon({ reason, size = 15 }: { reason: ExcessReason; size?: number }) {
-  const label = `Inventory · ${REASON_LABEL[reason]}`
+  const label = stockLabel(reason, REASON_LABEL)
   return (
     <span role="img" title={label} aria-label={label} className="inline-flex shrink-0 text-muted">
       <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

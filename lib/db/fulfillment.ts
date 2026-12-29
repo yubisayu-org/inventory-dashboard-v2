@@ -1470,7 +1470,8 @@ export async function getExcessArrivalPending(event?: string, route?: string): P
   `
   return rows.map((r) => ({
     rowNumber: r.id as number,
-    event: r.event as string,
+    // Nullable in the table: stock entered by hand need not name a trip.
+    event: (r.event as string | null) ?? "",
     items: r.items as string,
     store: r.store as string,
     reason: r.reason as ExcessReason,

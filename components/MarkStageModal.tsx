@@ -3,6 +3,7 @@
 import { useState } from "react"
 import type { ExcessTransitItem } from "@/lib/db"
 import { REASON_LABEL } from "@/app/dashboard/excess-purchase/ExcessTable"
+import { stockLabel } from "@/lib/transit-rows"
 
 /**
  * Marking one spare-stock line dispatched or arrived.
@@ -86,11 +87,11 @@ export default function MarkStageModal({
       >
         <div className="text-sm font-semibold text-foreground">{actionLabel}</div>
         <div>
-          <p className="text-sm text-muted-strong">{item.items} — {item.event}</p>
+          <p className="text-sm text-muted-strong">{item.items}{item.event ? ` — ${item.event}` : ""}</p>
           {/* Why these units are stock. The lists mark a stock line with an
               icon and no words, and a phone has no hover to read the icon's
               label by — so the popup is where the reason is always in print. */}
-          <p className="text-xs text-muted">Inventory · {REASON_LABEL[item.reason]}</p>
+          <p className="text-xs text-muted">{stockLabel(item.reason, REASON_LABEL)}</p>
         </div>
         <label className="flex flex-col gap-1">
           <span className="text-xs font-medium text-muted">Quantity <span className="text-faint">(pending: {item.pending})</span></span>

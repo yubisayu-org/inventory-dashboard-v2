@@ -323,8 +323,10 @@ export default function ArrivalListClient() {
         // hidden). Only on an explicit load — a silent post-mutation refresh
         // leaves whatever the user has expanded alone.
         if (!silent) {
-          // Stock too: a store holding only spare stock is a group like any other.
-          setCollapsedStores(new Set([...items, ...stock].map((i) => `${i.event}|${i.store || "—"}`)))
+          // Stock too: a store holding only spare stock is a group like any
+          // other. Dressed first, so the key is built from the trip the line
+          // is actually grouped under (stock on no trip sits under "—").
+          setCollapsedStores(new Set([...items, ...stock.map(stockArrivalRow)].map((i) => `${i.event}|${i.store || "—"}`)))
         }
       })
       .catch((err) => {

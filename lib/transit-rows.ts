@@ -23,9 +23,17 @@ export type StockMark = { stock: ExcessTransitItem; stockRow: number }
 /** A row of the list: a customer line, or a stock line carrying its mark. */
 export type WithStock<T> = T & Partial<StockMark>
 
+/**
+ * The trip a stock line is grouped under. Stock entered by hand need not name
+ * one; it is filed under the same "—" the tables use for a missing store,
+ * rather than under a blank heading. `||` and not `??`: older readers of the
+ * table handed back null here, newer ones "".
+ */
+const tripOf = (x: ExcessTransitItem) => x.event || "—"
+
 export function stockDispatchRow(x: ExcessTransitItem): DispatchListItem & StockMark {
   return {
-    event: x.event,
+    event: tripOf(x),
     productId: 0,
     productName: x.items,
     store: x.store,
@@ -41,7 +49,7 @@ export function stockDispatchRow(x: ExcessTransitItem): DispatchListItem & Stock
 
 export function stockArrivalRow(x: ExcessTransitItem): ArrivalListItem & StockMark {
   return {
-    event: x.event,
+    event: tripOf(x),
     productId: 0,
     productName: x.items,
     store: x.store,
@@ -125,4 +133,17 @@ export function splitSelection<T>(rows: WithStock<T>[]): { customer: T[]; stock:
     else customer.push(r)
   }
   return { customer, stock }
+}
+
+/**
+ * What a stock line's icon says on hover, and its popup in print: that the
+ * units are stock, and why.
+ *
+ * The reason is free text in the table. Most rows carry one of the known
+ * reasons and get its label; a row that carries anything else is shown as it
+ * was typed rather than as "undefined".
+ */
+export function stockLabel(reason: string, labels: Record<string, string>): string {
+  const why = labels[reason] ?? reason
+  return why ? `Inventory · ${why}` : "Inventory"
 }
