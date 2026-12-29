@@ -13,7 +13,9 @@ import SearchableSelect from "@/components/SearchableSelect"
 import SearchInput from "@/components/SearchInput"
 import { FALLBACK_ROUTES, routeOf, daysInTransit, transitStatus, type DispatchRoute, type TransitStatus } from "@/lib/dispatch-modes"
 import SelectionActionBar from "@/components/SelectionActionBar"
-import OverbuyTransitList from "@/components/OverbuyTransitList"
+import StockIcon from "@/components/StockIcon"
+import MarkStageModal from "@/components/MarkStageModal"
+import { stockArrivalRow, mergeStockRows, stockSelKey, splitSelection, type WithStock, type CustomerLine } from "@/lib/transit-rows"
 import { groupItems, buildRows, rowKey } from "@/lib/grouped-rows"
 import { TRANSIT_COL } from "@/components/transit-columns"
 
@@ -33,14 +35,32 @@ function computeFill(orders: ArrivalListOrder[], quantityArrived: number) {
  * selected: the row then describes one box rather than the whole item, and the
  * top level of the table groups by that box instead of by trip.
  */
-type ArrivalRow = ArrivalListItem & { parcel?: string; parcelSentOn?: string }
+type ListRow = ArrivalListItem & { parcel?: string; parcelSentOn?: string }
+
+/**
+ * A line known to be a customer's. Everything below that saves through
+ * /api/sheets/arrival-list is typed on this, so a row that has not been told
+ * apart from stock does not compile there — that endpoint assigns units by
+ * product to whoever is waiting.
+ */
+type CustomerRow = CustomerLine<ListRow>
+
+/**
+ * A line of this list: a customer line, or a spare-stock line carrying its
+ * mark (see lib/transit-rows). Stock comes home in the same boxes as the
+ * orders, so it is listed under the same box and counted in alongside them.
+ */
+type ArrivalRow = WithStock<ListRow>
 
 /**
  * Stable selection key: event + productId, and the parcel too when one is in
  * play. Without the parcel, a product split between the air box and the sea box
  * would share a key, so ticking the air row would silently tick the sea one.
  */
-function selKey(item: Pick<ArrivalRow, "event" | "productId"> & { parcel?: string }): string {
+function selKey(item: Pick<ArrivalRow, "event" | "productId"> & { parcel?: string; stockRow?: number }): string {
+  // A stock line is keyed by its own row: it has no product id, and its key
+  // must never be readable as a customer line's.
+  if (item.stockRow != null) return stockSelKey(item.stockRow, item.parcel)
   return `${item.event}|${item.productId}${item.parcel ? `|${item.parcel}` : ""}`
 }
 
@@ -261,7 +281,9 @@ export default function ArrivalListClient() {
     ],
     [routes],
   )
-  const [arrivingItem, setArrivingItem] = useState<ArrivalRow | null>(null)
+  const [arrivingItem, setArrivingItem] = useState<CustomerRow | null>(null)
+  /** The stock line whose own popup is open. */
+  const [stockMarking, setStockMarking] = useState<ExcessTransitItem | null>(null)
   const [bulkOpen, setBulkOpen] = useState(false)
   const [collapsedEvents, setCollapsedEvents] = useState<Set<string>>(new Set())
   const [collapsedStores, setCollapsedStores] = useState<Set<string>>(new Set())
@@ -302,13 +324,17 @@ export default function ArrivalListClient() {
       .then((data) => {
         if (seq !== loadSeq.current) return
         const items = data.items ?? []
+        const stock = data.excessPending ?? []
         setItems(items)
-        setExcessPending(data.excessPending ?? [])
+        setExcessPending(stock)
         // Stores start collapsed (event headers + store headers visible, items
         // hidden). Only on an explicit load — a silent post-mutation refresh
         // leaves whatever the user has expanded alone.
         if (!silent) {
-          setCollapsedStores(new Set(items.map((i) => `${i.event}|${i.store || "—"}`)))
+          // Stock too: a store holding only spare stock is a group like any
+          // other. Dressed first, so the key is built from the trip the line
+          // is actually grouped under (stock on no trip sits under "—").
+          setCollapsedStores(new Set([...items, ...stock.map(stockArrivalRow)].map((i) => `${i.event}|${i.store || "—"}`)))
         }
       })
       .catch((err) => {
@@ -334,7 +360,7 @@ export default function ArrivalListClient() {
   // so a search-hidden selection still appears in the document). Drops anything
   // no longer pending after a refresh.
 
-  function toggleSelect(item: ArrivalListItem) {
+  function toggleSelect(item: ArrivalRow) {
     setSelected((prev) => {
       const next = new Set(prev)
       const k = selKey(item)
@@ -379,6 +405,14 @@ export default function ArrivalListClient() {
     })
   }
 
+  // One list. Each stock line is placed under the customer line for the same
+  // product. The server has already narrowed stock to this route, exactly as
+  // it has the orders.
+  const allRows = useMemo<ArrivalRow[]>(
+    () => mergeStockRows<ArrivalRow>(items, excessPending.map(stockArrivalRow)),
+    [items, excessPending],
+  )
+
   /** How many lines are waiting on each route, for the counts on the tabs. */
   const filteredItems = useMemo<ArrivalRow[]>(() => {
     const q = search.trim().toLowerCase()
@@ -388,14 +422,14 @@ export default function ArrivalListClient() {
       || (i.store ?? "").toLowerCase().includes(q)
       || i.orders.some((o) => o.dispatchReceipt.toLowerCase().includes(q))
 
-    if (route === "all") return items.filter(matchesSearch)
+    if (route === "all") return allRows.filter(matchesSearch)
 
     // One row per box, not per item: a route can hold several parcels, and a
     // product may sit in two of them. The server has already narrowed the
     // quantities to this route — nine units of which five flew arrive here as
     // five — and splitting per parcel is what lets the table group by receipt
     // below.
-    return items.reduce<ArrivalRow[]>((out, item) => {
+    return allRows.reduce<ArrivalRow[]>((out, item) => {
       const byParcel = new Map<string, typeof item.orders>()
       for (const o of item.orders) {
         // No route check: the server returned this route's orders and nothing
@@ -420,7 +454,7 @@ export default function ArrivalListClient() {
       }
       return out
     }, [])
-  }, [items, search, route])
+  }, [allRows, search, route])
 
   /**
    * Resolved against the rows on screen, not the raw list.
@@ -435,6 +469,9 @@ export default function ArrivalListClient() {
     () => filteredItems.filter((i) => selected.has(selKey(i))),
     [filteredItems, selected],
   )
+  // "Not received" refunds the people waiting on a line. A stock line has
+  // nobody waiting, so that action only ever sees the customer part.
+  const selection = useMemo(() => splitSelection<ListRow>(selectedItems), [selectedItems])
 
   const grouped = useMemo(
     () => groupItems(filteredItems, route === "all" ? undefined : (i) => i.parcel ?? "—"),
@@ -606,11 +643,6 @@ export default function ArrivalListClient() {
 
       {/* Grouped table (desktop) */}
       <div className="hidden md:block rounded-xl border border-cream-border bg-white overflow-hidden">
-        {/* Same title-bar style as OverbuyTransitList's "INVENTORY AWAITING ARRIVAL"
-            below, so the two sections read as one matched pair. */}
-        <div className="px-4 py-2.5 border-b border-cream-border border-l-[3px] border-brand bg-cream">
-          <div className="font-bold text-sm text-foreground">CUSTOMER ORDER</div>
-        </div>
         {/* table-fixed: locks Event/Store/Receipt/Qty/action to their declared
             widths regardless of content, so Receipt's truncate actually clips
             (it silently didn't under auto layout) and Qty/action never get
@@ -717,8 +749,9 @@ export default function ArrivalListClient() {
                           aria-label={`Select ${row.item.productName}`}
                         />
                       )}
-                      <div className="flex items-baseline gap-1.5 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <span className="text-foreground truncate">{row.item.productName}</span>
+                        {row.item.stock && <StockIcon reason={row.item.stock.reason} />}
                       </div>
                     </div>
                   </td>
@@ -759,7 +792,7 @@ export default function ArrivalListClient() {
                   </td>
                   <td className="px-4 py-2.5">
                     <button
-                      onClick={() => setArrivingItem(row.item)}
+                      onClick={() => (row.item.stock ? setStockMarking(row.item.stock) : setArrivingItem(row.item))}
                       title="Mark as arrived"
                       className="text-faint hover:text-blue-600 transition-colors"
                     >
@@ -805,7 +838,7 @@ export default function ArrivalListClient() {
                       <span className="ml-auto text-[11px] text-faint">{storeItems.length}</span>
                     </button>
                     {!storeCollapsed && storeItems.map((item) => (
-                      <div key={item.productId} className="flex items-center gap-3 px-4 py-2.5 border-t border-cream-border">
+                      <div key={rowKey(event, store, item)} className="flex items-center gap-3 px-4 py-2.5 border-t border-cream-border">
                         {item.totalPending > 0 && (
                           <input
                             type="checkbox"
@@ -816,7 +849,10 @@ export default function ArrivalListClient() {
                           />
                         )}
                         <div className="flex-1 min-w-0">
-                          <div className="text-xs text-foreground">{item.productName}</div>
+                          <div className="text-xs text-foreground">
+                            {item.productName}
+                            {item.stock && <span className="inline-block align-middle ml-1.5"><StockIcon reason={item.stock.reason} size={14} /></span>}
+                          </div>
                           <div className="mt-0.5">
                           </div>
                         </div>
@@ -826,7 +862,7 @@ export default function ArrivalListClient() {
                             <span className="text-faint font-normal" title="Partially arrived"> / {item.totalBought}</span>
                           )}
                         </div>
-                        <button type="button" onClick={() => setArrivingItem(item)} aria-label="Mark as arrived" className="w-9 h-9 rounded-lg border border-cream-border text-brand flex items-center justify-center shrink-0 active:bg-blue-50 active:text-blue-700 active:border-blue-200">
+                        <button type="button" onClick={() => (item.stock ? setStockMarking(item.stock) : setArrivingItem(item))} aria-label="Mark as arrived" className="w-9 h-9 rounded-lg border border-cream-border text-brand flex items-center justify-center shrink-0 active:bg-blue-50 active:text-blue-700 active:border-blue-200">
                           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                             <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
                             <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
@@ -843,11 +879,14 @@ export default function ArrivalListClient() {
         })}
       </div>
 
-      <OverbuyTransitList
-        items={excessPending}
-        stage="arrive"
-        onMarked={() => fetchItems(selectedEvent || undefined, route, true)}
-      />
+      {stockMarking && (
+        <MarkStageModal
+          item={stockMarking}
+          stage="arrive"
+          onClose={() => setStockMarking(null)}
+          onSuccess={() => { setStockMarking(null); handleArrivedSuccess() }}
+        />
+      )}
 
       {arrivingItem && (
         <ArriveModal
@@ -888,9 +927,11 @@ export default function ArrivalListClient() {
                 </svg>
               ),
             },
-            {
+            // Offered only when a customer line is ticked. A stock line that
+            // came up short is closed from its own popup.
+            ...(selection.customer.length === 0 ? [] : [{
               label: "Not Received",
-              color: "amber",
+              color: "amber" as const,
               onClick: () => setNotReceivedOpen(true),
               icon: (
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -899,7 +940,7 @@ export default function ArrivalListClient() {
                   <line x1="12" y1="17" x2="12.01" y2="17" />
                 </svg>
               ),
-            },
+            }]),
           ]}
         />
       )}
@@ -923,7 +964,8 @@ export default function ArrivalListClient() {
 
       {notReceivedOpen && (
         <NotReceivedPanel
-          items={selectedItems}
+          items={selection.customer}
+          skippedStock={selection.stock.length}
           itemOptions={(options?.items ?? []).map((it) => ({ value: it.name, label: it.name, meta: `Rp ${fmt(it.price)}` }))}
           onClose={() => setNotReceivedOpen(false)}
           onSuccess={() => { clearSelection(); setNotReceivedOpen(false); handleArrivedSuccess() }}
@@ -976,7 +1018,10 @@ function ConfirmReceivePanel({
   const [cargo, setCargo] = useState("")
   const [inheritedFrom, setInheritedFrom] = useState("")
 
-  const boxes = [...new Set(items.map((it) => it.parcel).filter(Boolean))]
+  // The delivery is asked for the customer lines only: counting stock in
+  // records no cargo, so a stock line neither needs the answer nor decides it.
+  const customerRows = useMemo(() => splitSelection<ListRow>(items).customer, [items])
+  const boxes = [...new Set(customerRows.map((it) => it.parcel).filter(Boolean))]
   const oneBox = boxes.length === 1 ? boxes[0] : ""
   useEffect(() => {
     let live = true
@@ -1013,7 +1058,7 @@ function ConfirmReceivePanel({
 
   // Group by event for display, mirroring the shopping list's purchase panel.
   const byEvent = useMemo(() => {
-    const m = new Map<string, ArrivalListItem[]>()
+    const m = new Map<string, ArrivalRow[]>()
     for (const it of items) {
       const arr = m.get(it.event) ?? []
       arr.push(it)
@@ -1022,7 +1067,14 @@ function ConfirmReceivePanel({
     return m
   }, [items])
 
-  const totalQty = items.reduce((s, it) => s + (Number(qtys[selKey(it)]) || 0), 0)
+  // A stock line cannot be raised above what is pending here. A box holding
+  // more than its paperwork is a question — "record N more?" — that the line's
+  // own popup asks properly; a bulk panel has no room to ask it.
+  const qtyOf = (it: ArrivalRow) => {
+    const n = Number(qtys[selKey(it)]) || 0
+    return it.stock ? Math.min(n, it.totalPending) : n
+  }
+  const totalQty = items.reduce((s, it) => s + qtyOf(it), 0)
   const anyQty = totalQty > 0
 
   async function handleSubmit() {
@@ -1030,34 +1082,47 @@ function ConfirmReceivePanel({
     setSubmitting(true)
     setErrors([])
 
+    // Parted before anything is sent. The arrival API takes a product and
+    // assigns the units to whoever is waiting — a stock line sent there would
+    // be handed to customers. Stock is counted in through its own row.
+    const rows = items.filter((it) => qtyOf(it) > 0)
+    const trimmedCargo = cargo.trim()
+
     // The arrival API is per-product, so fire one request per selected item.
-    const targets = items
-      .map((it) => ({
-        key: selKey(it),
-        event: it.event,
-        productId: it.productId,
-        name: it.productName,
-        qty: Number(qtys[selKey(it)]) || 0,
-        // The box this row is shown under, when a route tab is open.
-        receipt: it.parcel,
-      }))
-      .filter((t) => t.qty > 0)
-
-    if (cargo.trim()) {
-      try { localStorage.setItem("yubisayu.lastCargo", cargo.trim()) } catch { /* not essential */ }
-    }
-
-    const settled = await Promise.allSettled(
-      targets.map((t) =>
+    const customerTargets = splitSelection<ListRow>(rows).customer.map((it) => ({
+      key: selKey(it),
+      name: it.productName,
+      run: () =>
         fetch("/api/sheets/arrival-list", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            event: t.event, productId: t.productId, quantityArrived: t.qty,
-            receipt: t.receipt, cargo: cargo.trim(),
+            event: it.event, productId: it.productId, quantityArrived: qtyOf(it),
+            // The box this row is shown under, when a route tab is open.
+            receipt: it.parcel, cargo: trimmedCargo,
           }),
-        }).then(async (res) => {
-          const data = await res.json()
+        }),
+    }))
+    const stockTargets = rows.flatMap((it) => (it.stock ? [{
+      key: selKey(it),
+      name: it.productName,
+      run: () =>
+        fetch(`/api/sheets/excess-purchase/${it.stock!.rowNumber}/arrive`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ qty: qtyOf(it) }),
+        }),
+    }] : []))
+    const targets = [...customerTargets, ...stockTargets]
+
+    if (trimmedCargo && customerTargets.length > 0) {
+      try { localStorage.setItem("yubisayu.lastCargo", trimmedCargo) } catch { /* not essential */ }
+    }
+
+    const settled = await Promise.allSettled(
+      targets.map((t) =>
+        t.run().then(async (res) => {
+          const data = await res.json().catch(() => ({}))
           if (!res.ok) throw new Error(data.error ?? `Failed for ${t.name}`)
           return t.key
         }),
@@ -1104,12 +1169,16 @@ function ConfirmReceivePanel({
                 return (
                   <div key={k} className="flex items-center gap-3">
                     <div className="flex-1 min-w-0">
-                      <div className="text-sm text-foreground break-words">{it.productName}</div>
+                      <div className="text-sm text-foreground break-words">
+                        {it.productName}
+                        {it.stock && <span className="inline-block align-middle ml-1.5"><StockIcon reason={it.stock.reason} size={14} /></span>}
+                      </div>
                       {it.store && <div className="text-[11px] text-faint">{it.store}</div>}
                     </div>
                     <input
                       type="number"
                       min="1"
+                      max={it.stock ? it.totalPending : undefined}
                       value={qtys[k] ?? ""}
                       onChange={(e) => setQtys((p) => ({ ...p, [k]: e.target.value }))}
                       className="w-20 shrink-0 border border-cream-border rounded-lg px-2 py-1.5 text-sm text-right bg-white focus:outline-none focus:ring-2 focus:ring-brand/30 focus:border-brand transition-colors"
@@ -1126,6 +1195,7 @@ function ConfirmReceivePanel({
           {/* One cargo for everything ticked. Optional: a handcarry has none,
               and refusing the arrival for want of a code would stop the
               counting rather than improve the records. */}
+          {customerRows.length > 0 && (
           <div className="flex flex-col gap-1">
             <label className="text-xs font-medium text-muted">
               Cargo <span className="text-faint font-normal">(optional)</span>
@@ -1142,10 +1212,13 @@ function ConfirmReceivePanel({
               {inheritedFrom
                 ? `Already recorded for ${inheritedFrom}.`
                 : boxes.length > 1
-                  ? `Applied to all ${items.length} lines, across ${boxes.length} boxes.`
-                  : `Applied to all ${items.length} lines.`}
+                  ? `Applied to all ${customerRows.length} customer lines, across ${boxes.length} boxes.`
+                  : customerRows.length < items.length
+                    ? `Applied to the ${customerRows.length} customer line${customerRows.length === 1 ? "" : "s"}. Inventory records no cargo.`
+                    : `Applied to all ${items.length} lines.`}
             </span>
           </div>
+          )}
 
           {errors.length > 0 && (
             <div className="text-xs text-red-600">
@@ -1186,7 +1259,7 @@ function ArriveModal({
   onClose,
   onSuccess,
 }: {
-  item: ArrivalListItem
+  item: CustomerRow
   itemOptions: { value: string; label: string; meta?: string }[]
   /** The box being unpacked, when a route tab is showing one. Not a restriction
    *  on who may be filled — see markProductArrived — but the box whose debt goes
@@ -1614,12 +1687,16 @@ type NotReceivedMode = "wrong" | "broken" | "missing"
 
 function NotReceivedPanel({
   items,
+  skippedStock,
   itemOptions,
   onClose,
   onSuccess,
   onPartial,
 }: {
-  items: ArrivalListItem[]
+  /** Customer lines only — see `selection` in the page. */
+  items: CustomerRow[]
+  /** How many ticked stock lines were left out, so the panel can say so. */
+  skippedStock: number
   itemOptions: { value: string; label: string; meta?: string }[]
   onClose: () => void
   onSuccess: () => void
@@ -1733,6 +1810,11 @@ function NotReceivedPanel({
           <p className="text-xs text-muted mt-0.5">
             Records the chosen quantity as not received, refunding the highest-priority orders first. Leftover units stay pending.
           </p>
+          {skippedStock > 0 && (
+            <p className="text-xs text-muted mt-1">
+              {skippedStock} inventory line{skippedStock === 1 ? "" : "s"} left out — close a short one from its own popup.
+            </p>
+          )}
         </div>
 
         <div className="px-5 pt-4 shrink-0">

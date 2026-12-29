@@ -10,8 +10,15 @@
  * counted two, and every row below was pushed a column sideways.
  */
 
-/** The least an item must carry to be grouped and identified. */
-export type GroupableItem = { event: string; store: string; productId: number }
+/**
+ * The least an item must carry to be grouped and identified.
+ *
+ * `stockRow` is set on a spare-stock line: the id of its excess_purchase row.
+ * Stock is matched to a product by name, not by id, so every stock line arrives
+ * with productId 0 and the stock row is the only thing that tells two of them
+ * — or one of them and nothing — apart.
+ */
+export type GroupableItem = { event: string; store: string; productId: number; stockRow?: number }
 
 export type RowDescriptor<T> =
   | { type: "event-collapsed"; event: string; totalItems: number }
@@ -26,7 +33,8 @@ export type RowDescriptor<T> =
  * here: drop either and two rows that must stay apart become one.
  */
 export function rowKey(group: string, store: string, item: GroupableItem): string {
-  return `${group}|${store}|${item.event}|${item.productId}`
+  const key = `${group}|${store}|${item.event}|${item.productId}`
+  return item.stockRow == null ? key : `${key}|stock${item.stockRow}`
 }
 
 export function groupItems<T extends GroupableItem>(
