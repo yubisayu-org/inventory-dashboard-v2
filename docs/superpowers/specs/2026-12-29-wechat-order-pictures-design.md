@@ -69,7 +69,8 @@ describes the whole; the first build is Part 1 below.
 - The seller's prices, invoice totals or payment. Only how many of each colour
   the seller confirmed.
 - Names, prices or totals on the picture. A number on a bag needs no
-  translation; text would.
+  translation; text would. The one exception is a short size tag she sets
+  herself ("37", "M"), which reads the same in any language.
 - Any change to Group Order or Catalogue Posts.
 - Showing these photos to customers.
 
@@ -201,6 +202,27 @@ one-tap chips, because they are almost certainly next. A mark can be moved
 (choose it, tap again) or removed. One photo is normally one bag in its
 colours, but nothing forbids marking products of two bags on one photo.
 
+**Sizes: several products at one spot.** Shoes come in colour *and* size:
+Red 37 and Red 38 are two products but one shoe in the photo. So marks may
+share a spot. Tapping on an existing mark while placing another product joins
+that spot instead of making a new one beside it, and each mark at a shared
+spot carries a short **tag** — the size — pre-filled from the product's name
+or label ("… Red 37" → "37") and editable. A mark alone at its spot needs no
+tag; marks sharing a spot must all have one.
+
+On the picture a lone untagged mark is the plain number, as for a bag. A spot
+with tags is a small list on the item, one line per size with something to
+order:
+
+```
+ [red shoe]      [black shoe]
+  37 × 2          36 × 1
+  38 × 1          41 × 3
+```
+
+A size with nothing to order is left off; a spot where nothing is to be
+ordered shows nothing.
+
 **One product, one photo.** A product can be marked on only one photo. Marking
 it on a second asks whether to move it.
 
@@ -327,7 +349,8 @@ role what it needs. Audited like other tables.
   per product the quantity sent and the quantity the seller confirmed. Open
   until answered or undone. What is "with the seller" for a product on a trip
   is the sum of its open sent quantities, never more than is still to buy.
-- **Mark** — photo, product, x and y as fractions of the photo. A product
+- **Mark** — photo, product, x and y as fractions of the photo, and an
+  optional short tag. Several marks may share one spot. A product
   appears at most once across all marks. Removing a photo removes its marks.
   Deleting a product that is marked is **refused, with a message that says
   why** — as `orders` and `wa_send_codes` refuse it, but not with today's
@@ -379,6 +402,8 @@ per-item picture needs. HEIC is decoded on the way in.
 - A photo can be added from the product.
 - The Shopping List in three parts with each item in one part only — agreed,
   and "not urgent".
+- Shoes: a colour has sizes, so several products share one spot on the photo
+  and the picture lists "size × number" there. She raised this herself.
 - Sellers answer short: the invoice can confirm fewer than the picture asked
   for. She raised this herself; it is why Sent and the seller's answer exist.
 

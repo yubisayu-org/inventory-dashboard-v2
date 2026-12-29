@@ -21,9 +21,10 @@
 - Public roles (`invoice_reader`, `catalogue_public`) get no grant on anything new.
 - Group Order and Catalogue Posts behave exactly as before. The rekap picture must come out unchanged (Task 4 pins it before touching it).
 - A product is marked on at most one photo. A photo has one label: `chat` or `store`.
+- Marks may share a spot (same `x` and `y`): sizes of one shoe. Marks sharing a spot must each carry a non-empty `tag`; a mark alone at its spot may have none.
 - A number on a picture = `getShoppingList`'s remaining for that event and product, minus open sent quantities. No second way of counting.
 - Tab names in the UI: **Store Order** and **Chat Order**. Buttons: **Add photos**, **Share**, **Sent to seller**, **Seller's answer**, **Move to Chat Order** / **Move to Store Order**.
-- Nothing but the photo and number badges is drawn on a shared picture.
+- Nothing but the photo, number badges and "tag × number" lists is drawn on a shared picture.
 - Opening a tab must not download full-size photos: lists use the small copy.
 - No test command for types exists; use `npx tsc --noEmit`. There is no linter.
 - Commit after each task in the repo's style (`feat: …` / `fix: …`, a sentence describing behaviour) with the trailer `Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>`.
@@ -48,7 +49,7 @@
 **Interfaces:**
 - Produces tables:
   - `product_photos(id SERIAL PK, store TEXT NOT NULL DEFAULT '', label TEXT NOT NULL CHECK (label IN ('chat','store')), image_path TEXT NOT NULL, thumb_path TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, created_by TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ)`
-  - `product_photo_marks(id SERIAL PK, photo_id INTEGER NOT NULL REFERENCES product_photos(id) ON DELETE CASCADE, product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT, point_x DOUBLE PRECISION NOT NULL CHECK (point_x BETWEEN 0 AND 1), point_y DOUBLE PRECISION NOT NULL CHECK (point_y BETWEEN 0 AND 1), created_at …, updated_at …, CONSTRAINT product_photo_marks_one_photo UNIQUE (product_id))`, index on `photo_id`; the FK is named `product_photo_marks_product_id_fkey`.
+  - `product_photo_marks(id SERIAL PK, photo_id INTEGER NOT NULL REFERENCES product_photos(id) ON DELETE CASCADE, product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT, point_x DOUBLE PRECISION NOT NULL CHECK (point_x BETWEEN 0 AND 1), point_y DOUBLE PRECISION NOT NULL CHECK (point_y BETWEEN 0 AND 1), tag TEXT NOT NULL DEFAULT '', created_at …, updated_at …, CONSTRAINT product_photo_marks_one_photo UNIQUE (product_id))`, index on `photo_id`; the FK is named `product_photo_marks_product_id_fkey`.
   - `chat_orders(id SERIAL PK, photo_id INTEGER NOT NULL REFERENCES product_photos(id) ON DELETE CASCADE, event TEXT NOT NULL REFERENCES events(name) ON UPDATE CASCADE, sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), answered_at TIMESTAMPTZ, receipt TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL DEFAULT '')`
   - `chat_order_lines(id SERIAL PK, chat_order_id INTEGER NOT NULL REFERENCES chat_orders(id) ON DELETE CASCADE, product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE, qty_sent INTEGER NOT NULL CHECK (qty_sent > 0), qty_confirmed INTEGER CHECK (qty_confirmed >= 0), UNIQUE (chat_order_id, product_id))`, index on `(product_id)`.
   - Audit triggers on all four (drop-then-create, as in `137_product_families.sql`). No GRANT (019's default privileges cover the app role).
@@ -57,16 +58,19 @@
 ```ts
 export type PhotoLabel = "chat" | "store"
 export interface ProductPhoto { id: number; store: string; label: PhotoLabel; imagePath: string; thumbPath: string; width: number; height: number; createdAt: string }
-export interface PhotoMark { photoId: number; productId: number; x: number; y: number; updatedAt: string }
+export interface PhotoMark { photoId: number; productId: number; x: number; y: number; tag: string; updatedAt: string }
 export class MarkTakenError extends Error { constructor(public photoId: number) }  // product already on another photo
 export class PhotoBusyError extends Error {}      // photo has an open sent order
 export class ProductMarkedError extends Error {}  // product delete refused
+export class TagNeededError extends Error {}      // marks sharing a spot must all be tagged
 
 export async function createPhoto(input: { store: string; label: PhotoLabel; imagePath: string; thumbPath: string; width: number; height: number; createdBy: string }, db?: DBExecutor): Promise<ProductPhoto>
 export async function getPhoto(id: number, db?: DBExecutor): Promise<ProductPhoto | null>
 export async function updatePhoto(id: number, patch: { label?: PhotoLabel; store?: string }, db?: DBExecutor): Promise<ProductPhoto>
 export async function deletePhoto(id: number, db?: DBExecutor): Promise<{ imagePath: string; thumbPath: string }>
-export async function setMark(input: { photoId: number; productId: number; x: number; y: number; move?: boolean }, db?: DBExecutor): Promise<PhotoMark>
+export async function setMark(input: { photoId: number; productId: number; x: number; y: number; tag?: string; move?: boolean }, db?: DBExecutor): Promise<PhotoMark>
+/** Change a mark's tag only. Emptying it is refused with TagNeededError while another mark shares its spot. */
+export async function setMarkTag(photoId: number, productId: number, tag: string, db?: DBExecutor): Promise<PhotoMark>
 export async function removeMark(photoId: number, productId: number, db?: DBExecutor): Promise<void>
 export async function getMarksByProduct(db?: DBExecutor): Promise<Record<number, PhotoMark>>
 ```
@@ -78,6 +82,10 @@ export async function getMarksByProduct(db?: DBExecutor): Promise<Record<number,
   - `test("a product on one photo is refused on a second")` — `setMark` on photo B rejects with `MarkTakenError` whose `photoId` is A's.
   - `test("with move, the product leaves the first photo")` — `setMark({ …, move: true })` leaves the only mark on B.
   - `test("a point outside the photo is refused")` — x `1.2` rejects.
+  - `test("two sizes can share a spot when both are tagged")` — product A at (0.3, 0.4) tag `"37"`, product B at the same point tag `"38"`: two rows, same point.
+  - `test("joining a spot without a tag is refused")` — B at A's point with no tag rejects with `TagNeededError`; so does B with a tag when A's tag is empty.
+  - `test("a tag cannot be emptied while the spot is shared")` — `setMarkTag(photo, A, "")` rejects with `TagNeededError`; once B is removed it succeeds.
+  - `test("a tag is trimmed and capped at 12 characters")`.
   - `test("moving a photo to the other label keeps its marks")` — `updatePhoto(id, { label: "store" })`.
   - `test("deleting a photo deletes its marks and returns its files")`.
   - `test("a photo with an unanswered sent order cannot be deleted")` — insert a `chat_orders` row with `answered_at NULL`; `deletePhoto` rejects with `PhotoBusyError`.
@@ -85,7 +93,7 @@ export async function getMarksByProduct(db?: DBExecutor): Promise<Record<number,
   - `test("public roles cannot read the new tables")` — `has_table_privilege` is `false` for `catalogue_public` and `invoice_reader` on all four tables.
 - [ ] **Step 3: Run** `npx tsx --env-file-if-exists=.env.development.local --test lib/db/product-photos.test.ts`. Expected: FAIL (relation does not exist).
 - [ ] **Step 4: Write the migration** with a header comment in the repo's explanatory style, and apply it: `supabase migration up`.
-- [ ] **Step 5: Implement `lib/db/product-photos.ts`** and re-export it from `lib/db.ts`. `setMark` upserts on `(product_id)` only when the existing row is on the same photo or `move` is true.
+- [ ] **Step 5: Implement `lib/db/product-photos.ts`** and re-export it from `lib/db.ts`. `setMark` upserts on `(product_id)` only when the existing row is on the same photo or `move` is true; "same spot" means equal `point_x` and `point_y` on the same photo, compared excluding the product being set; an omitted `tag` keeps the existing one when moving a mark, and is `''` for a new one.
 - [ ] **Step 6: In `deleteProduct`**, catch the Postgres foreign-key error (`code === "23503"` and `constraint_name === "product_photo_marks_product_id_fkey"`) and throw `ProductMarkedError`; in the DELETE route, answer it with status 409 and its message instead of the generic 500.
 - [ ] **Step 7: Run the file's tests, then `npm test`.** Expected: PASS.
 - [ ] **Step 8: Commit** — `feat: a photo can hold marks that point at products`.
@@ -139,7 +147,12 @@ export async function prepareProductPhoto(input: Buffer): Promise<{ full: Buffer
 /** What a picture should ask for: still to buy, less what is already with the seller. Never negative. */
 export function toOrder(pending: number, withSeller: number): number
 export interface PhotoInfo { id: number; store: string; label: "chat" | "store"; width: number; height: number }
-export interface BoardMark { productId: number; name: string; variantLabel: string | null; familyId: number | null; x: number; y: number; v: string; pending: number; withSeller: number; toOrder: number }
+export interface BoardMark { productId: number; name: string; variantLabel: string | null; familyId: number | null; x: number; y: number; tag: string; v: string; pending: number; withSeller: number; toOrder: number }
+/** One drawn thing per spot: a lone untagged mark is a number; anything else is lines of "tag × count". Counts of 0 are dropped, and a spot left with nothing is dropped. */
+export interface Spot { x: number; y: number; number: number | null; lines: { tag: string; count: number }[] }
+export function spotsOf(marks: { x: number; y: number; tag: string; count: number }[]): Spot[]
+/** A size to pre-fill from a product: the last token of the label (else the name) when it looks like a size — digits with an optional .5 or ½, or XXS…XXXL — else "". */
+export function guessTag(name: string, variantLabel: string | null): string
 export interface BoardWarning { productId: number; name: string; pending: number }
 export interface OpenSent { id: number; sentAt: string; lines: { productId: number; name: string; qtySent: number }[] }
 export interface BoardPhoto { photo: PhotoInfo; marks: BoardMark[]; warnings: BoardWarning[]; openSent: OpenSent[]; toOrderTotal: number }
@@ -170,7 +183,7 @@ Rules the tests pin:
 - `answerSent` needs a whole number for every unanswered line, `0 ≤ n ≤ qty_sent` and `n ≤` that product's `pending` now; it checks every line before writing anything; then, line by line, calls `markProductBought` (when `n > 0`) and sets `qty_confirmed = n`; last, sets `answered_at` and `receipt`. Lines already confirmed are skipped, so a retry after a failure is safe.
 - `undoSent` deletes the chat order; refused with `AlreadyAnsweredError` once it is answered or any line is confirmed.
 
-- [ ] **Step 1: Write the failing tests** in `lib/chat-order-math.test.ts`: `toOrder(9, 4) === 5`, `toOrder(3, 5) === 0`, `toOrder(0, 0) === 0`; `groupBoard` puts store "A" before "B", a photo with `toOrderTotal 0` after one with `7` in the same store, and newest first among equals.
+- [ ] **Step 1: Write the failing tests** in `lib/chat-order-math.test.ts`: `spotsOf` — a lone untagged mark with count 3 gives `{ number: 3, lines: [] }`; two tagged marks at one point with counts 2 and 1 give `number: null` and lines `37 × 2`, `38 × 1` in tag order (numeric where both are numbers); a tagged mark alone gives one line, not a number; a count of 0 is dropped and a spot with only zeros is absent. `guessTag("Runner - Red 37", null) === "37"`, `guessTag("x", "Black 41.5") === "41.5"`, `guessTag("Tee", "Navy XL") === "XL"`, `guessTag("Moon Bag - Brown", "Brown") === ""`. And: `toOrder(9, 4) === 5`, `toOrder(3, 5) === 0`, `toOrder(0, 0) === 0`; `groupBoard` puts store "A" before "B", a photo with `toOrderTotal 0` after one with `7` in the same store, and newest first among equals.
 - [ ] **Step 2: Write the failing tests** in `lib/db/chat-orders.test.ts`. Fixture in `before`: a test event (as `lib/whatsapp/render.test.ts` creates one), a family with a plain bag and three colours Red/Black/White, a customer, orders giving Red 3, Black 2, White 4 and plain 3 pending; one photo labelled `chat` with marks on the three colours.
   - `test("the numbers are the Shopping List's")` — `getBoard(event, { label: "chat" })` gives `pending`/`toOrder` 3, 2, 4 and `toOrderTotal 9`.
   - `test("orders on a family member marked on no photo are a warning")` — warnings is the plain bag with `pending 3`.
@@ -209,16 +222,16 @@ Rules the tests pin:
 export async function composeOverlay(base: Buffer, width: number, height: number, inner: string, quality: number): Promise<Buffer>
 
 // lib/chat-order-picture.ts
-export interface PictureMark { x: number; y: number; count: number }
+export interface PictureMark { x: number; y: number; count: number; tag?: string }
 /** Where a badge of radius r is drawn for a mark: its centre pulled inside the picture. */
 export function badgeCentre(mark: { x: number; y: number }, width: number, height: number, r: number): { cx: number; cy: number }
-/** The photo at its stored size with a number badge on each mark whose count > 0. JPEG. */
+/** The photo at its stored size with, per spot (`spotsOf`), a number badge or a "tag × count" list. JPEG. */
 export async function renderOrderPicture(file: string, marks: PictureMark[]): Promise<Buffer>
 /** A 160×160 JPEG cut around a mark, for a Shopping List line. */
 export async function renderMarkCrop(file: string, x: number, y: number): Promise<Buffer>
 ```
 
-Badge, fixed here: radius `r = max(22, round(min(width, height) * 0.045))`; circle fill `#dc2626`, stroke `#fff` of width `max(3, round(r * 0.14))`; the count in white, weight 700, `font-size = round(r * 1.15)` for one digit, `r * 0.95` for two, `r * 0.72` for three or more; no pill, no tick, one colour. `renderMarkCrop` cuts a square of `0.28 ×` the shorter side, clamped inside the photo as `renderSlotCrop` clamps, with no ring.
+Badge, fixed here: radius `r = max(22, round(min(width, height) * 0.045))`; circle fill `#dc2626`, stroke `#fff` of width `max(3, round(r * 0.14))`; the count in white, weight 700, `font-size = round(r * 1.15)` for one digit, `r * 0.95` for two, `r * 0.72` for three or more; no pill, no tick, one colour. A spot with lines is drawn as stacked rounded rectangles (fill `#dc2626`, white stroke as above, height `round(r * 1.1)`, 4 px apart), one per line, each reading `<tag> × <count>` in white, weight 700, `font-size = round(r * 0.72)`, wide enough for its text; the stack is centred on the spot and pulled inside the picture like a badge. The tag is XML-escaped. `renderMarkCrop` cuts a square of `0.28 ×` the shorter side, clamped inside the photo as `renderSlotCrop` clamps, with no ring.
 
 - [ ] **Step 1: Pin the rekap before touching it.** Add to `lib/whatsapp/render.test.ts`: `test("the rekap picture is what it has always been")` — renders `populatedPost()`, decodes both it and `lib/claims/__fixtures__/rekap-golden.jpg` to raw RGB, and asserts same dimensions and a mean absolute difference per channel below `1.0`. When `RECORD_GOLDEN=1` is set it writes the fixture instead of asserting. Record once on the untouched code: `RECORD_GOLDEN=1 npx tsx --env-file-if-exists=.env.development.local --test lib/whatsapp/render.test.ts`, then run without the variable. Expected: PASS.
 - [ ] **Step 2: Move the shared part.** Create `composeOverlay` from the last statements of `renderShoppingList` (the `<svg>` wrapper with its `<style>` font line, `composite`, `.jpeg`), and have `renderShoppingList` call it with quality `82`. Change nothing else in `render.ts`. Run `lib/whatsapp/render.test.ts`. Expected: PASS, golden included.
@@ -228,6 +241,8 @@ Badge, fixed here: radius `r = max(22, round(min(width, height) * 0.045))`; circ
   - `test("a mark with a count is drawn where it was placed")` — with `count: 3` at (0.5, 0.5), the pixel at the picture's centre differs from the no-marks render and is red-dominant or white (the digit).
   - `test("a badge at the edge stays inside the picture")` — `badgeCentre({ x: 0, y: 1 }, 1600, 2133, 72)` is `{ cx: ≥ 72, cy: ≤ 2133 − 72 }`; and for `{ x: .5, y: .5 }` it is the exact centre.
   - `test("a three-digit count still renders")` — `count: 120` does not throw and differs from `count: 1`.
+  - `test("two sizes at one spot are a list, not two badges on top of each other")` — marks `{ x: .5, y: .5, count: 2, tag: "37" }` and `{ x: .5, y: .5, count: 1, tag: "38" }` render without throwing, differ from a single `count: 3` badge at that point, and differ from the same two marks with the tags swapped.
+  - `test("a tag with markup in it cannot break the picture")` — tag `"<&>"` renders.
   - `test("the cut for a list line is 160 square")`; `test("a cut at the corner is still a full square")` — `(0, 0)`.
 - [ ] **Step 4: Run.** Expected: FAIL (module not found).
 - [ ] **Step 5: Implement** `lib/chat-order-picture.ts` on `composeOverlay` (quality `85`).
@@ -241,7 +256,8 @@ Badge, fixed here: radius `r = max(22, round(min(width, height) * 0.045))`; circ
 **Files (all new, under `app/api/product-photos/`):**
 - `route.ts` — `GET ?event=&label=` → `{ photos: BoardPhoto[] }`; `POST` multipart (`file`, `store`, `label`, optional `productId`) → `{ photo: PhotoInfo }`, one photo per request
 - `[id]/route.ts` — `GET ?event=` → `{ photo: BoardPhoto, suggestions }`; `PATCH { label?, store? }`; `DELETE`
-- `[id]/marks/route.ts` — `PUT { productId, x, y, move? }` → 200, or 409 `{ error, takenByPhotoId }` on `MarkTakenError`
+- `[id]/marks/route.ts` — `PUT { productId, x, y, tag?, move? }` → 200, or 409 `{ error, takenByPhotoId }` on `MarkTakenError`, or 400 with the message on `TagNeededError`
+- `[id]/marks/[productId]/route.ts` also takes `PATCH { tag }` (`setMarkTag`)
 - `[id]/marks/[productId]/route.ts` — `DELETE`
 - `[id]/image/route.ts` — `GET ?size=thumb|full` → JPEG
 - `[id]/order-picture/route.ts` — `GET ?event=` → JPEG
@@ -294,7 +310,7 @@ export function tapToPoint(clientX: number, clientY: number, box: { left: number
 - [ ] **Step 1: Write the failing tests** for `tapToPoint`: the box's centre is `(0.5, 0.5)`; its top-left `(0, 0)`; a tap left of or below the box clamps to `0` / `1`; a zero-width box returns `(0, 0)` rather than `NaN`.
 - [ ] **Step 2: Run.** FAIL. **Step 3: Implement.** **Step 4: Run.** PASS.
 - [ ] **Step 5: Build `AddPhotosSheet`.** A multiple file input (`accept="image/*,.heic,.heif"`), one store field with a datalist of existing store names that starts on `useRememberedValue("product-photos:store")` and remembers on a successful upload, and an upload that sends one request per file and shows `n of m`. A file that fails is named with its error and the rest carry on.
-- [ ] **Step 6: Build `PhotoSheet`.** A full-screen sheet on the phone, a centred dialog from `md` up. It shows the full-size image with a dot per mark; a list of the marked products; **Add product** (the picker, its query starting from the photo's store) and the family suggestions as one-tap chips; choosing one arms placing, and the next tap on the image `PUT`s the mark. Choosing an existing mark and tapping moves it; each mark has a remove button. A 409 on `PUT` asks "It is on another photo. Move it here?" and retries with `move: true`. A **Move to Chat Order / Move to Store Order** button, and **Delete photo** behind a confirm. When `placingProductId` is given, the sheet opens already armed for that product. Leave a clearly bounded slot under the image for Task 7's order controls.
+- [ ] **Step 6: Build `PhotoSheet`.** A full-screen sheet on the phone, a centred dialog from `md` up. It shows the full-size image with a dot per mark; a list of the marked products; **Add product** (the picker, its query starting from the photo's store) and the family suggestions as one-tap chips; choosing one arms placing, and the next tap on the image `PUT`s the mark. Choosing an existing mark and tapping moves it; each mark has a remove button. A tap that lands within 28 px of an existing dot while placing joins that dot's spot (its exact `x`, `y`) instead of making a new one; joining asks for a tag for the product being placed, pre-filled with `guessTag`, and for the mark already there if it has none. Every mark in the list shows its tag in a small editable field (`PATCH`). A 409 on `PUT` asks "It is on another photo. Move it here?" and retries with `move: true`. A **Move to Chat Order / Move to Store Order** button, and **Delete photo** behind a confirm. When `placingProductId` is given, the sheet opens already armed for that product. Leave a clearly bounded slot under the image for Task 7's order controls.
 - [ ] **Step 7: Verify.** `npx tsc --noEmit`. Nothing mounts these yet; Task 7 does.
 - [ ] **Step 8: Commit** — `feat: a photo's products are marked by choosing one and tapping where it sits`.
 
@@ -321,7 +337,7 @@ export async function sharePictures(pictures: { url: string; filename: string }[
 
 - [ ] **Step 1: Read** the page/searchParams guide in `node_modules/next/dist/docs/`.
 - [ ] **Step 2: `ShoppingListTabs`.** Two tabs, **Store Order** (default) and **Chat Order**, kept in the URL as `?tab=chat` so a link can open either; it owns the selected event and passes it to both. Store Order renders `ShoppingListClient` with the two new props. Make `ShoppingListClient` use the props when given, its own state when not — no other change in this task.
-- [ ] **Step 3: `ChatOrderTab`.** The event picker (same component, same value); with no event chosen, the line "Choose a trip to see what to order." above the photos, which then show no numbers. Photos from `GET /api/product-photos?event=…&label=chat`, laid out with `groupBoard`: a store heading, then each photo as its **thumb** with the numbers laid over it by the page (absolutely positioned at `x`, `y`; only `toOrder > 0`), `N to buy`, the per-colour line ("Brown 2 · Black 1" — `variantLabel`, else the name), the warnings ("3 pcs ordered on <name> — not on any photo"), any open sent order ("Waiting for seller — Red 3 · Black 2 · White 4"), and **Share**. A photo with `toOrderTotal 0` is dimmed with no Share; one with no marks says "Tap to mark". Tapping a photo opens `PhotoSheet`. **Add photos** opens `AddPhotosSheet` with `label="chat"`. A store with more than one photo to order gets **Share all**.
+- [ ] **Step 3: `ChatOrderTab`.** The event picker (same component, same value); with no event chosen, the line "Choose a trip to see what to order." above the photos, which then show no numbers. Photos from `GET /api/product-photos?event=…&label=chat`, laid out with `groupBoard`: a store heading, then each photo as its **thumb** with what `spotsOf` returns laid over it by the page (absolutely positioned at `x`, `y`: a number, or the "tag × count" lines), `N to buy`, the per-colour line ("Brown 2 · Black 1" — `variantLabel`, else the name), the warnings ("3 pcs ordered on <name> — not on any photo"), any open sent order ("Waiting for seller — Red 3 · Black 2 · White 4"), and **Share**. A photo with `toOrderTotal 0` is dimmed with no Share; one with no marks says "Tap to mark". Tapping a photo opens `PhotoSheet`. **Add photos** opens `AddPhotosSheet` with `label="chat"`. A store with more than one photo to order gets **Share all**.
 - [ ] **Step 4: Share.** `sharePictures` follows `app/katalog/[secret]/KatalogClient.tsx` (`navigator.canShare({ files })` then `navigator.share({ files })`, falling back to showing the pictures to be saved). The URL is `/api/product-photos/<id>/order-picture?event=…`.
 - [ ] **Step 5: Sent and the seller's answer,** in `PhotoSheet`'s slot and reachable from the tab: after a share, **Sent to seller** (`POST …/sent`); an open sent order shows its lines, **Undo**, and **Seller's answer**, which opens `SellerAnswerForm` — one row per line with the quantity sent beside a number input that starts at it, a receipt field, **Save** (`POST …/answer`). A refusal shows the server's message and keeps the form.
 - [ ] **Step 6: Verify in `npm run dev`** (owner, phone-width and desktop): the default tab looks and works exactly as before; `?tab=chat` opens Chat Order; add two photos under one store; mark three colours of a family that has local orders; numbers match the Store Order tab's remaining for the same trip; Share produces a JPEG with only the photo and badges; Sent moves the numbers to "Waiting for seller"; a short answer marks the confirmed pieces bought on the Store Order tab and returns the rest to the picture. `npx tsc --noEmit` and `npm test` pass.
