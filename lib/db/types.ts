@@ -121,11 +121,12 @@ export interface ExcessArriveUpdate {
 }
 
 /** One excess_purchase row still moving through buy -> dispatch -> arrive, for
- *  the "Overbuy in transit" section on the Dispatch List / Receiving List
- *  pages. `pending` is stage-specific: unitBuy - unitDispatch when sourced from
+ *  the stock lines shown among the customer lines on the Dispatch List and
+ *  Receiving List (see lib/transit-rows). `pending` is stage-specific: unitBuy - unitDispatch when sourced from
  *  getExcessDispatchPending, unitDispatch - unitArrive from getExcessArrivalPending. */
 export interface ExcessTransitItem {
   rowNumber: number
+  /** "" when the row names no trip — the column is nullable. */
   event: string
   items: string
   // Joined by item-name from products (excess_purchase.items isn't FK'd) —

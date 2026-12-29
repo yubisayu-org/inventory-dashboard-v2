@@ -1,7 +1,7 @@
 # Inventory lines inside the Dispatch and Receiving lists
 
 Date: 2026-12-29
-Status: awaiting approval
+Status: approved 2026-12-29, built on feat/inventory-lines-in-transit-lists
 
 ## Why
 

@@ -14,7 +14,7 @@ import SelectionActionBar from "@/components/SelectionActionBar"
 import StockIcon from "@/components/StockIcon"
 import MarkStageModal from "@/components/MarkStageModal"
 import { groupItems, buildRows, rowKey } from "@/lib/grouped-rows"
-import { stockDispatchRow, mergeStockRows, stockSelKey, isStockKey, splitSelection, type WithStock } from "@/lib/transit-rows"
+import { stockDispatchRow, mergeStockRows, stockSelKey, isStockKey, splitSelection, type WithStock, type CustomerLine } from "@/lib/transit-rows"
 import { TRANSIT_COL } from "@/components/transit-columns"
 
 const INPUT_CLASS =
@@ -37,6 +37,14 @@ function computeFill(orders: DispatchListOrder[], quantityDispatched: number) {
  * orders, so it is listed, searched and ticked alongside them.
  */
 type Row = WithStock<DispatchListItem>
+
+/**
+ * A line known to be a customer's. Everything below that saves through
+ * /api/sheets/dispatch is typed on this, so a row that has not been told apart
+ * from stock does not compile there — that endpoint allocates by product name
+ * to whoever ordered it.
+ */
+type CustomerRow = CustomerLine<DispatchListItem>
 
 /**
  * Stable selection key: event + productId (productId repeats across events).
@@ -68,7 +76,7 @@ export default function DispatchListClient() {
   const [error, setError] = useState("")
   const [selectedEvent, setSelectedEvent] = useState("")
   const [search, setSearch] = useState("")
-  const [dispatchingItem, setDispatchingItem] = useState<DispatchListItem | null>(null)
+  const [dispatchingItem, setDispatchingItem] = useState<CustomerRow | null>(null)
   /** The stock line whose own popup is open. */
   const [stockMarking, setStockMarking] = useState<ExcessTransitItem | null>(null)
   const [dispatchModalOpen, setDispatchModalOpen] = useState(false)
@@ -782,7 +790,7 @@ function ConfirmCancelPanel({
   onSuccess,
 }: {
   /** Customer lines only — see `selection` in the page. */
-  items: DispatchListItem[]
+  items: CustomerRow[]
   /** How many ticked stock lines were left out, so the panel can say so. */
   skippedStock: number
   onClose: () => void
@@ -902,7 +910,7 @@ function DispatchItemModal({
   onClose,
   onSuccess,
 }: {
-  item: DispatchListItem
+  item: CustomerRow
   onClose: () => void
   onSuccess: () => void
 }) {

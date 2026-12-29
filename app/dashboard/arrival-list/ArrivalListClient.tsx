@@ -15,7 +15,7 @@ import { FALLBACK_ROUTES, routeOf, daysInTransit, transitStatus, type DispatchRo
 import SelectionActionBar from "@/components/SelectionActionBar"
 import StockIcon from "@/components/StockIcon"
 import MarkStageModal from "@/components/MarkStageModal"
-import { stockArrivalRow, mergeStockRows, stockSelKey, splitSelection, type WithStock } from "@/lib/transit-rows"
+import { stockArrivalRow, mergeStockRows, stockSelKey, splitSelection, type WithStock, type CustomerLine } from "@/lib/transit-rows"
 import { groupItems, buildRows, rowKey } from "@/lib/grouped-rows"
 import { TRANSIT_COL } from "@/components/transit-columns"
 
@@ -35,14 +35,22 @@ function computeFill(orders: ArrivalListOrder[], quantityArrived: number) {
  * selected: the row then describes one box rather than the whole item, and the
  * top level of the table groups by that box instead of by trip.
  */
-type CustomerRow = ArrivalListItem & { parcel?: string; parcelSentOn?: string }
+type ListRow = ArrivalListItem & { parcel?: string; parcelSentOn?: string }
+
+/**
+ * A line known to be a customer's. Everything below that saves through
+ * /api/sheets/arrival-list is typed on this, so a row that has not been told
+ * apart from stock does not compile there — that endpoint assigns units by
+ * product to whoever is waiting.
+ */
+type CustomerRow = CustomerLine<ListRow>
 
 /**
  * A line of this list: a customer line, or a spare-stock line carrying its
  * mark (see lib/transit-rows). Stock comes home in the same boxes as the
  * orders, so it is listed under the same box and counted in alongside them.
  */
-type ArrivalRow = WithStock<CustomerRow>
+type ArrivalRow = WithStock<ListRow>
 
 /**
  * Stable selection key: event + productId, and the parcel too when one is in
@@ -273,7 +281,7 @@ export default function ArrivalListClient() {
     ],
     [routes],
   )
-  const [arrivingItem, setArrivingItem] = useState<ArrivalRow | null>(null)
+  const [arrivingItem, setArrivingItem] = useState<CustomerRow | null>(null)
   /** The stock line whose own popup is open. */
   const [stockMarking, setStockMarking] = useState<ExcessTransitItem | null>(null)
   const [bulkOpen, setBulkOpen] = useState(false)
@@ -463,7 +471,7 @@ export default function ArrivalListClient() {
   )
   // "Not received" refunds the people waiting on a line. A stock line has
   // nobody waiting, so that action only ever sees the customer part.
-  const selection = useMemo(() => splitSelection<CustomerRow>(selectedItems), [selectedItems])
+  const selection = useMemo(() => splitSelection<ListRow>(selectedItems), [selectedItems])
 
   const grouped = useMemo(
     () => groupItems(filteredItems, route === "all" ? undefined : (i) => i.parcel ?? "—"),
@@ -1012,7 +1020,7 @@ function ConfirmReceivePanel({
 
   // The delivery is asked for the customer lines only: counting stock in
   // records no cargo, so a stock line neither needs the answer nor decides it.
-  const customerRows = useMemo(() => splitSelection<CustomerRow>(items).customer, [items])
+  const customerRows = useMemo(() => splitSelection<ListRow>(items).customer, [items])
   const boxes = [...new Set(customerRows.map((it) => it.parcel).filter(Boolean))]
   const oneBox = boxes.length === 1 ? boxes[0] : ""
   useEffect(() => {
@@ -1081,7 +1089,7 @@ function ConfirmReceivePanel({
     const trimmedCargo = cargo.trim()
 
     // The arrival API is per-product, so fire one request per selected item.
-    const customerTargets = splitSelection<CustomerRow>(rows).customer.map((it) => ({
+    const customerTargets = splitSelection<ListRow>(rows).customer.map((it) => ({
       key: selKey(it),
       name: it.productName,
       run: () =>
@@ -1251,7 +1259,7 @@ function ArriveModal({
   onClose,
   onSuccess,
 }: {
-  item: ArrivalListItem
+  item: CustomerRow
   itemOptions: { value: string; label: string; meta?: string }[]
   /** The box being unpacked, when a route tab is showing one. Not a restriction
    *  on who may be filled — see markProductArrived — but the box whose debt goes

@@ -20,8 +20,22 @@ import type { ArrivalListItem, DispatchListItem, ExcessTransitItem } from "@/lib
 /** What a stock line carries on top of the page's row type. */
 export type StockMark = { stock: ExcessTransitItem; stockRow: number }
 
-/** A row of the list: a customer line, or a stock line carrying its mark. */
-export type WithStock<T> = T & Partial<StockMark>
+/** A customer line: a row shown to carry no stock mark. */
+export type CustomerLine<T> = T & { stock?: undefined; stockRow?: undefined }
+
+/** A stock line: the page's row type, plus its mark. */
+export type StockLine<T> = T & StockMark
+
+/**
+ * A row of the list: a customer line, or a stock line carrying its mark.
+ *
+ * A union and not `T & Partial<StockMark>`, so that the two cannot be mixed up
+ * by accident. Everything that saves a customer line — the single-line popups,
+ * cancel, not-received — is typed on `CustomerLine`, and a row that has not
+ * been narrowed (by `row.stock ? … : …`, or by `splitSelection`) does not
+ * compile there.
+ */
+export type WithStock<T> = CustomerLine<T> | StockLine<T>
 
 /**
  * The trip a stock line is grouped under. Stock entered by hand need not name
@@ -76,6 +90,16 @@ export function stockArrivalRow(x: ExcessTransitItem): ArrivalListItem & StockMa
 type Placed = { event: string; store: string; productName: string }
 
 /**
+ * Array.prototype.findLastIndex, written out. That method is ES2023 and this
+ * runs in the browser, on whatever phone is on the packing bench: where it is
+ * missing the call throws, and the list it throws in is the whole page.
+ */
+function lastIndexWhere<T>(rows: T[], test: (row: T) => boolean): number {
+  for (let i = rows.length - 1; i >= 0; i--) if (test(rows[i])) return i
+  return -1
+}
+
+/**
  * Customer lines in the order they came, with each stock line put where the
  * eye will look for it: directly under the customer line for the same product,
  * or — when nobody ordered it — by name among its store's lines.
@@ -90,16 +114,15 @@ export function mergeStockRows<T extends Placed>(customers: T[], stock: T[]): T[
   for (const line of stock) {
     const sameStore = (r: Placed) => r.event === line.event && storeOf(r) === storeOf(line)
 
-    let at = out.findLastIndex((r) => sameStore(r) && r.productName === line.productName)
+    let at = lastIndexWhere(out, (r) => sameStore(r) && r.productName === line.productName)
     if (at >= 0) { out.splice(at + 1, 0, line); continue }
 
     at = out.findIndex((r) => sameStore(r) && r.productName.localeCompare(line.productName) > 0)
     if (at >= 0) { out.splice(at, 0, line); continue }
 
-    at = out.findLastIndex(sameStore)
-    if (at < 0) at = out.findLastIndex((r) => r.event === line.event)
-    // -1 + 1 is 0 only when the list is empty; otherwise "not found" must mean
-    // the end, not the top.
+    at = lastIndexWhere(out, sameStore)
+    if (at < 0) at = lastIndexWhere(out, (r) => r.event === line.event)
+    // "Not found" must mean the end of the list, not the top of it.
     out.splice(at < 0 ? out.length : at + 1, 0, line)
   }
   return out
@@ -125,8 +148,8 @@ export function isStockKey(key: string): boolean {
  * as stock. Every bulk action goes through this: the customer endpoints
  * allocate by product, and must never be handed a stock line.
  */
-export function splitSelection<T>(rows: WithStock<T>[]): { customer: T[]; stock: ExcessTransitItem[] } {
-  const customer: T[] = []
+export function splitSelection<T>(rows: WithStock<T>[]): { customer: CustomerLine<T>[]; stock: ExcessTransitItem[] } {
+  const customer: CustomerLine<T>[] = []
   const stock: ExcessTransitItem[] = []
   for (const r of rows) {
     if (r.stock) stock.push(r.stock)

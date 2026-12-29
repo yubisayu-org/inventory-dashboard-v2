@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import type { ExcessTransitItem } from "./db"
 import {
   stockDispatchRow, stockArrivalRow, mergeStockRows, stockSelKey, isStockKey, splitSelection, stockLabel,
+  type CustomerLine, type WithStock,
 } from "./transit-rows"
 
 const x = (over: Partial<ExcessTransitItem>): ExcessTransitItem => ({
@@ -124,4 +125,33 @@ test("a reason nobody wrote a label for is shown as it was typed, never as 'unde
   // The reason column is free text: rows carry values no label map knows.
   assert.equal(stockLabel("shelf-seed", { overbuy: "Overbuy" }), "Inventory · shelf-seed")
   assert.equal(stockLabel("", { overbuy: "Overbuy" }), "Inventory")
+})
+
+test("a row that may be stock does not type-check as a customer line", () => {
+  // The customer saves allocate by product to whoever ordered. What keeps a
+  // stock line out of them has to be the compiler, not four hand-written
+  // ternaries: this file is type-checked, and the line below must NOT compile.
+  const customerOnly = (row: CustomerLine<{ event: string }>) => row.event
+  const row = stockDispatchRow(x({})) as WithStock<{ event: string }>
+  // @ts-expect-error a row not yet shown to be a customer line is refused
+  customerOnly(row)
+  // Once parted, the customer half is accepted as it is.
+  assert.deepEqual(splitSelection<{ event: string }>([row, { event: "EV" }]).customer.map(customerOnly), ["EV"])
+})
+
+test("merging runs on a browser that has no findLastIndex", () => {
+  // ES2023. A phone a few years old does not have it, and the list is the
+  // whole page: a missing method there is a blank screen, not a missing line.
+  const proto = Array.prototype as { findLastIndex?: unknown }
+  const saved = proto.findLastIndex
+  delete proto.findLastIndex
+  try {
+    const out = mergeStockRows(
+      [c("EV", "Popmart", "Hirono"), c("EV", "Popmart", "Labubu Pink")],
+      [{ ...c("EV", "Popmart", "Labubu Pink"), stockRow: 7 }, c("EV", "Miniso", "Pouch")],
+    )
+    assert.deepEqual(out.map((r) => r.productName), ["Hirono", "Labubu Pink", "Labubu Pink", "Pouch"])
+  } finally {
+    proto.findLastIndex = saved
+  }
 })

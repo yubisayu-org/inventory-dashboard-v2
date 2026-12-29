@@ -161,8 +161,8 @@ export async function getDispatchList(event?: string): Promise<DispatchListItem[
 //
 // excess_purchase rows that have been bought but not yet dispatched. Unlike
 // getDispatchList these have no customer to allocate to — the row just
-// advances its own buy -> dispatch stage (see the "Overbuy in transit"
-// section on the Dispatch List page).
+// advances its own buy -> dispatch stage. Shown among the customer lines on
+// the Dispatch List, marked as stock (see lib/transit-rows).
 
 export async function getExcessDispatchPending(event?: string): Promise<ExcessTransitItem[]> {
   const rows = event
