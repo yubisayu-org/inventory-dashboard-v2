@@ -720,6 +720,7 @@ function ProductList() {
               )}
               <FamilyMenu
                 family={fam}
+                mainProductId={main?.id}
                 onEdit={(focus) => setFamilyEdit({ family: fam, focus })}
                 onChanged={() => refreshRef.current()}
               />

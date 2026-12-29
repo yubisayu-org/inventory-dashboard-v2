@@ -7,21 +7,9 @@ import { useRememberedValue } from "@/hooks/useRememberedValue"
 import { useSheetOptions } from "@/hooks/useSheetOptions"
 import type { PhotoInfo } from "@/lib/chat-order-math"
 import type { PhotoLabel } from "@/lib/db"
+import { uploadPhoto } from "@/lib/upload-product-photo"
 
 type Picked = { file: File; error: string | null }
-
-async function upload(file: File, store: string, label: PhotoLabel): Promise<PhotoInfo> {
-  const form = new FormData()
-  form.set("file", file)
-  form.set("store", store)
-  form.set("label", label)
-  const res = await fetch("/api/product-photos", { method: "POST", body: form }).catch(() => {
-    throw new Error("Could not reach the server")
-  })
-  const json = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(json.error ?? "Failed to add the photo")
-  return json.photo
-}
 
 /**
  * Adds photos for one store. They go up one at a time, so that over a shop's connection a
@@ -63,7 +51,7 @@ export default function AddPhotosSheet({ label, onAdded, onClose }: {
     for (const [i, { file }] of picked.entries()) {
       setSending(i + 1)
       try {
-        added.push(await upload(file, store.trim(), label))
+        added.push(await uploadPhoto(file, label, { store: store.trim() }))
       } catch (err) {
         left.push({ file, error: err instanceof Error ? err.message : "Failed to add the photo" })
       }

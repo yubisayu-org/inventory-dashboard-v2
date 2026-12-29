@@ -12,6 +12,8 @@ const NONE_WITH_SELLER = new Map<number, number>()
 /** Which products are on a photo, by product id. A failed load leaves what was there. */
 export function useLineMarks() {
   const [marks, setMarks] = useState<Record<number, LineMark>>({})
+  // True once a load has come back, with an answer or a failure.
+  const [settled, setSettled] = useState(false)
   // Only the latest load may be kept: an earlier one can arrive after it.
   const loads = useRef(0)
 
@@ -23,6 +25,7 @@ export function useLineMarks() {
     } catch (err) {
       console.error("Failed to load the pictures for the list:", err)
     }
+    if (turn === loads.current) setSettled(true)
   }, [])
 
   useEffect(() => {
@@ -30,7 +33,7 @@ export function useLineMarks() {
     return () => { loads.current++ }
   }, [reloadMarks])
 
-  return { marks, reloadMarks }
+  return { marks, settled, reloadMarks }
 }
 
 /**

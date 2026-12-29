@@ -6,9 +6,12 @@ import PhotoSheet from "@/components/product-photos/PhotoSheet"
 import { useLineMarks, type LineMark } from "@/components/product-photos/StoreOrderPhotos"
 import { useModalDismiss } from "@/hooks/useModalDismiss"
 import type { PhotoLabel } from "@/lib/db"
+import { uploadPhoto } from "@/lib/upload-product-photo"
 
 interface Photos {
   marks: Record<number, LineMark>
+  /** Whether the marks have been asked for and answered, well or badly. */
+  settled: boolean
   /** Opens the file picker for a product that is on no photo yet. */
   add: (productId: number) => void
   open: (photoId: number) => void
@@ -16,26 +19,13 @@ interface Photos {
 
 const PhotosContext = createContext<Photos | null>(null)
 
-async function upload(file: File, productId: number, label: PhotoLabel): Promise<number> {
-  const form = new FormData()
-  form.set("file", file)
-  form.set("productId", String(productId))
-  form.set("label", label)
-  const res = await fetch("/api/product-photos", { method: "POST", body: form }).catch(() => {
-    throw new Error("Could not reach the server")
-  })
-  const json = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(json.error ?? "Failed to add the photo")
-  return json.photo.id
-}
-
 /**
  * What every photo button on a page shares: one request for which products are on a photo,
  * and one file picker and sheet. These live here and not in the button because a button sits
  * in a table row or a modal, which can be redrawn or closed while its photo is still open.
  */
 export function ProductPhotos({ children }: { children: React.ReactNode }) {
-  const { marks, reloadMarks } = useLineMarks()
+  const { marks, settled, reloadMarks } = useLineMarks()
   const input = useRef<HTMLInputElement>(null)
   // The product whose button opened the file picker.
   const asking = useRef<number | null>(null)
@@ -44,13 +34,14 @@ export function ProductPhotos({ children }: { children: React.ReactNode }) {
 
   const photos = useMemo<Photos>(() => ({
     marks,
+    settled,
     add: (productId) => {
       asking.current = productId
       // Still inside her tap, without which a phone will not open the picker.
       input.current?.click()
     },
     open: (photoId) => setSheet({ photoId, placingProductId: null }),
-  }), [marks])
+  }), [marks, settled])
 
   return (
     <PhotosContext.Provider value={photos}>
@@ -114,7 +105,7 @@ function ChooseLabel({ file, productId, onAdded, onClose }: {
     setSending(true)
     setError(null)
     try {
-      onAdded(await upload(file, productId, label))
+      onAdded((await uploadPhoto(file, label, { productId })).id)
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to add the photo")
       setSending(false)
@@ -148,25 +139,36 @@ function ChooseLabel({ file, productId, onAdded, onClose }: {
 }
 
 /**
- * The camera on a product: opens the photo it is on, or starts a new one from it. Belongs
- * inside `ProductPhotos`.
+ * What a control for a product's photo does: opens the photo it is on, or starts a new one
+ * from it. Null outside `ProductPhotos`, or with no product.
  */
-export default function ProductPhotoButton({ productId, disabled, className = "text-faint hover:text-brand transition-colors" }: {
+export function useProductPhoto(productId: number | undefined) {
+  const photos = useContext(PhotosContext)
+  if (!photos || productId === undefined) return null
+  const mark = photos.marks[productId]
+  return {
+    label: mark ? "Open photo" : "Add photo",
+    // Until the marks are in, a product already on a photo would be offered a second one.
+    waiting: !photos.settled,
+    run: () => (mark ? photos.open(mark.photoId) : photos.add(productId)),
+  }
+}
+
+/** The camera on a product. Belongs inside `ProductPhotos`. */
+export default function ProductPhotoButton({ productId, disabled, className = "text-faint hover:text-brand disabled:opacity-50 transition-colors" }: {
   productId: number
   disabled?: boolean
   className?: string
 }) {
-  const photos = useContext(PhotosContext)
-  if (!photos) return null
-  const mark = photos.marks[productId]
-  const label = mark ? "Open photo" : "Add photo"
+  const photo = useProductPhoto(productId)
+  if (!photo) return null
   return (
     <button
       type="button"
-      onClick={() => (mark ? photos.open(mark.photoId) : photos.add(productId))}
-      disabled={disabled}
-      title={label}
-      aria-label={label}
+      onClick={photo.run}
+      disabled={disabled || photo.waiting}
+      title={photo.label}
+      aria-label={photo.label}
       className={className}
     >
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
