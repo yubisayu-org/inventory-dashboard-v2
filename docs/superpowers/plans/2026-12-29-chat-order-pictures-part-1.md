@@ -345,6 +345,45 @@ export async function sharePictures(pictures: { url: string; filename: string }[
 
 ---
 
+### Task 7b: Sent records what the picture showed
+
+Why: "Sent to seller" recorded the numbers at the moment it was pressed. An order that arrives between Share and Sent would be recorded as asked for although the seller never saw it, and the seller's answer form starts on the quantity sent — a quick Save would mark a piece bought that was never ordered.
+
+**Files:**
+- Modify: `lib/db/chat-orders.ts` (`markSent`), `app/api/product-photos/[id]/order-picture/route.ts`, `app/api/product-photos/[id]/sent/route.ts`, `lib/share-pictures.ts`, `components/product-photos/OrderControls.tsx`
+- Test: `lib/db/chat-orders.test.ts`
+
+**Interfaces:**
+
+```ts
+// lib/db/chat-orders.ts — the fourth parameter is new and optional; without it, behaviour is exactly as before
+/** `shown`: what the shared picture asked for, by product id. Each line is recorded as the smaller of that and what is still to order now. */
+export async function markSent(photoId: number, event: string, actor: string, shown?: Record<number, number>): Promise<{ id: number }>
+
+// lib/share-pictures.ts — the return type changes
+/** `toSave`: object URLs to show for saving when sharing is unavailable or cancelled, else []. `shown[i]`: what picture i asked for, by product id ({} when the server did not say). */
+export async function sharePictures(pictures: { url: string; filename: string }[]): Promise<{ toSave: string[]; shown: Record<number, number>[] }>
+```
+
+Decisions:
+- `GET …/order-picture` adds the response header `X-Order-Shown`: a JSON object of product id → the count it drew, for the marks with a count above 0 (built from the same `board.marks` it draws from, so the header and the picture cannot disagree).
+- `sharePictures` reads that header from each response it fetched (missing or unparsable → `{}`).
+- `OrderControls` keeps, per photo, what its last share showed, and `POST …/sent` sends `{ event, shown }` for that photo. When it has nothing for the photo (an empty object, or no share in this visit) it sends no `shown`, and the server behaves as before.
+- `POST …/sent`: `shown`, when given, must be an object whose keys are product ids and whose values are whole numbers above 0; anything else is a 400 "The picture's numbers could not be read".
+- `markSent` with `shown`: for each mark on the photo that has a line in `shown`, the quantity is `min(shown[productId], mark.toOrder)`; a result of 0 or less is left out; a product in `shown` that is not marked on this photo is ignored; if nothing is left, `NothingToSendError`. Marks with no line in `shown` are not sent at all, whatever their `toOrder` is now.
+
+- [ ] **Step 1: Write the failing tests** in `lib/db/chat-orders.test.ts`:
+  - `test("Sent records what the picture showed, not an order that arrived after it")` — a product with 3 to order; `markSent(photo, event, actor, { [id]: 2 })` records `qty_sent = 2`, and the board afterwards has `withSeller 2`, `toOrder 1`.
+  - `test("a picture's number larger than what is left is cut to what is left")` — 3 to order, `shown` says 5 → `qty_sent = 3`.
+  - `test("a product the picture did not show is not sent")` — two marked products each with pieces to order, `shown` names one → one line only; the other's `toOrder` is unchanged.
+  - `test("a product that is not on this photo is ignored")` — `shown` names a product marked nowhere on the photo together with one that is → one line.
+  - `test("nothing left of what the picture showed is nothing to send")` — `shown` names only a product whose `toOrder` is 0 now → `NothingToSendError`, and no `chat_orders` row.
+  - The existing tests of `markSent` without `shown` pass unchanged.
+- [ ] **Step 2: Run.** FAIL. **Step 3: Implement** `markSent`, the header, the route's parsing, `sharePictures`, and `OrderControls`. **Step 4: Run** the focused file, then `npx tsc --noEmit`, then `npm test` once. PASS.
+- [ ] **Step 5: Commit** — `fix: Sent to seller records what the shared picture showed`.
+
+---
+
 ### Task 8: Pictures on Store Order lines
 
 **Files:**
