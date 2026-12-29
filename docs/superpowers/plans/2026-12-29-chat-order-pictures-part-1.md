@@ -361,14 +361,14 @@ Why: "Sent to seller" recorded the numbers at the moment it was pressed. An orde
 export async function markSent(photoId: number, event: string, actor: string, shown?: Record<number, number>): Promise<{ id: number }>
 
 // lib/share-pictures.ts — the return type changes
-/** `toSave`: object URLs to show for saving when sharing is unavailable or cancelled, else []. `shown[i]`: what picture i asked for, by product id ({} when the server did not say). */
-export async function sharePictures(pictures: { url: string; filename: string }[]): Promise<{ toSave: string[]; shown: Record<number, number>[] }>
+/** `toSave`: object URLs to show for saving when sharing is unavailable or cancelled, else []. `shown[i]`: what picture i asked for, by product id — `{}` when it was drawn with no numbers, `null` when the server did not say. */
+export async function sharePictures(pictures: { url: string; filename: string }[]): Promise<{ toSave: string[]; shown: (Record<number, number> | null)[] }>
 ```
 
 Decisions:
 - `GET …/order-picture` adds the response header `X-Order-Shown`: a JSON object of product id → the count it drew, for the marks with a count above 0 (built from the same `board.marks` it draws from, so the header and the picture cannot disagree).
-- `sharePictures` reads that header from each response it fetched (missing or unparsable → `{}`).
-- `OrderControls` keeps, per photo, what its last share showed, and `POST …/sent` sends `{ event, shown }` for that photo. When it has nothing for the photo (an empty object, or no share in this visit) it sends no `shown`, and the server behaves as before.
+- `sharePictures` reads that header from each response it fetched (missing or unparsable → `null`; an empty object is a real answer: the picture had no numbers).
+- `OrderControls` keeps, per photo, what its last share showed, and `POST …/sent` sends `{ event, shown }` for that photo. Only when it does not know what the picture showed (`null`, or no share in this visit) does it send no `shown`, and the server then behaves as before. A picture drawn with no numbers sends `shown: {}`, which the server answers with `NothingToSendError` — and such a picture offers no **Sent to seller** at all.
 - `POST …/sent`: `shown`, when given, must be an object whose keys are product ids and whose values are whole numbers above 0; anything else is a 400 "The picture's numbers could not be read".
 - `markSent` with `shown`: for each mark on the photo that has a line in `shown`, the quantity is `min(shown[productId], mark.toOrder)`; a result of 0 or less is left out; a product in `shown` that is not marked on this photo is ignored; if nothing is left, `NothingToSendError`. Marks with no line in `shown` are not sent at all, whatever their `toOrder` is now.
 
