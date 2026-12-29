@@ -4,8 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { fetchJson } from "@/lib/api-fetch"
 import type { BoardPhoto, PhotoInfo } from "@/lib/chat-order-math"
 
-/** Where a product's picture is cut from, and the version of its mark. */
-export interface LineMark { photoId: number; v: string }
+/** Where a product's picture is cut from, the version of its mark, and the label of its photo. */
+export interface LineMark { photoId: number; v: string; label: "chat" | "store" }
 
 const lineKey = (line: { event: string; productId: number }) => `${line.event}|${line.productId}`
 

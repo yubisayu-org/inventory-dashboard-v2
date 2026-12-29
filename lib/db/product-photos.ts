@@ -225,3 +225,25 @@ export async function getMarksByProduct(db: DBExecutor = sql): Promise<Record<nu
   const rows = await db`SELECT * FROM product_photo_marks`
   return Object.fromEntries(rows.map((r) => [r.product_id as number, mapMarkRow(r)]))
 }
+
+/** What a line of a list needs to know about its product's mark. */
+export interface LineMark {
+  photoId: number
+  /** Changes whenever the mark does, as PhotoMark's does. */
+  v: string
+  /** The label of the photo the mark is on: it says which part of the Shopping List the product is in. */
+  label: PhotoLabel
+}
+
+/** Every marked product's picture and the label of its photo, by product id. */
+export async function getLineMarks(db: DBExecutor = sql): Promise<Record<number, LineMark>> {
+  const rows = await db`
+    SELECT m.product_id, m.photo_id, m.updated_at, m.created_at, p.label
+    FROM product_photo_marks m
+    JOIN product_photos p ON p.id = m.photo_id`
+  return Object.fromEntries(rows.map((r) => [r.product_id as number, {
+    photoId: r.photo_id as number,
+    v: String(((r.updated_at ?? r.created_at) as Date).getTime()),
+    label: r.label as PhotoLabel,
+  }]))
+}
