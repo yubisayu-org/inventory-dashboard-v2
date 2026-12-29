@@ -1,6 +1,7 @@
 import sharp from "sharp"
 import sql from "@/lib/db-pool"
 import { getPost, listSlots, type WaSlot } from "@/lib/db/claims"
+import { composeOverlay } from "@/lib/photo-overlay"
 import { localShelfImage } from "./post-image"
 
 /** Width the picture is rendered at. Wide enough to read on a phone, small
@@ -98,17 +99,7 @@ export async function renderShoppingList(postId: number): Promise<Buffer> {
     })
     .join("")
 
-  const overlay = Buffer.from(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
-      <style>text { font-family: Helvetica, Arial, "DejaVu Sans", sans-serif; }</style>
-      ${badges}
-    </svg>`,
-  )
-
-  return sharp(base)
-    .composite([{ input: overlay, top: 0, left: 0 }])
-    .jpeg({ quality: 82 })
-    .toBuffer()
+  return composeOverlay(base, width, height, badges, 82)
 }
 
 /**

@@ -1,3 +1,4 @@
+import type postgres from "postgres"
 import sql from "../db-pool"
 import { refundForReduction, invoiceTotalsNow, type MarkReduction } from "./mark-refunds"
 import { reconcileParcelPlan } from "./parcel-plan"
@@ -481,11 +482,13 @@ export async function markProductBought(data: {
   productName: string
   quantityBought: number
   receipt: string
-}, actor?: string | null): Promise<{ filledOrderIds: number[]; excessUnits: number }> {
+}, actor?: string | null, db?: postgres.TransactionSql): Promise<{ filledOrderIds: number[]; excessUnits: number }> {
+  // Given a transaction, the purchase is part of it: it is kept or undone with the rest, and
+  // whoever opened the transaction has already stamped the actor on it.
   // Partial allocation lets an order have unit_buy < unit, so it stays in the
   // shopping list with reduced "remaining" qty. Mirrors /api/sheets/purchasing.
   type Row = { id: number; customer: string; unit: number; unitBuy: number; receipt: string; pending: number }
-  const orders = (await sql`
+  const orders = (await (db ?? sql)`
     SELECT
       id,
       customer,
@@ -508,8 +511,7 @@ export async function markProductBought(data: {
   const { allocations, excess: excessUnits } = allocateFifo(orders, (o) => o.pending, data.quantityBought)
   const filledOrderIds: number[] = []
 
-  await sql.begin(async (tx) => {
-    await tx`SELECT set_config('app.actor', ${actor ?? ""}, true)`
+  const write = async (tx: postgres.TransactionSql) => {
     for (const { item: o, allocated } of allocations) {
       const newUnitBuy = o.unitBuy + allocated
       const combinedReceipt = data.receipt
@@ -528,7 +530,16 @@ export async function markProductBought(data: {
         VALUES (${data.event}, ${data.productName}, ${excessUnits}, ${data.receipt})
       `
     }
-  })
+  }
+
+  if (db) {
+    await write(db)
+  } else {
+    await sql.begin(async (tx) => {
+      await tx`SELECT set_config('app.actor', ${actor ?? ""}, true)`
+      await write(tx)
+    })
+  }
 
   return { filledOrderIds, excessUnits }
 }

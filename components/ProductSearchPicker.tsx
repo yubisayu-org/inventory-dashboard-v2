@@ -7,11 +7,14 @@ interface Product { id: number; name: string; store: string; price: number }
 export default function ProductSearchPicker({
   alreadyAddedIds,
   onPick,
+  initialQuery = "",
 }: {
   alreadyAddedIds: Set<number>
   onPick: (product: Product) => Promise<void> | void
+  /** What the search starts on, such as the store a photo was taken in. */
+  initialQuery?: string
 }) {
-  const [query, setQuery] = useState("")
+  const [query, setQuery] = useState(initialQuery)
   const [results, setResults] = useState<Product[]>([])
   const [loading, setLoading] = useState(false)
   // A double-click (or a slow round trip + a second, impatient click) must

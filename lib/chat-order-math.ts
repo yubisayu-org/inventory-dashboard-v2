@@ -1,0 +1,140 @@
+// What a chat order picture says, worked out from plain numbers. The page draws from this as
+// well as the server, so nothing may be imported here.
+
+/** What a picture should ask for: still to buy, less what is already with the seller. Never negative. */
+export function toOrder(pending: number, withSeller: number): number {
+  return Math.max(0, pending - withSeller)
+}
+
+export interface PhotoInfo {
+  id: number
+  store: string
+  label: "chat" | "store"
+  width: number
+  height: number
+}
+
+export interface BoardMark {
+  productId: number
+  name: string
+  variantLabel: string | null
+  familyId: number | null
+  x: number
+  y: number
+  tag: string
+  /** Changes whenever the mark does, so a picture cut around it can be cached until then. */
+  v: string
+  pending: number
+  withSeller: number
+  toOrder: number
+}
+
+/**
+ * One drawn thing per spot: a lone untagged mark is a number; anything else is lines of
+ * "tag × count". Counts of 0 are dropped, and a spot left with nothing is dropped.
+ */
+export interface Spot {
+  x: number
+  y: number
+  number: number | null
+  lines: { tag: string; count: number }[]
+}
+
+/** Shoe sizes in the order she reads them: numbers by value, then everything else by letter. */
+function compareTags(a: string, b: string): number {
+  const [na, nb] = [a, b].map((tag) => (tag ? Number(tag.replace("½", ".5")) : NaN))
+  if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb
+  if (!Number.isNaN(na)) return -1
+  if (!Number.isNaN(nb)) return 1
+  return a.localeCompare(b)
+}
+
+export function spotsOf(marks: { x: number; y: number; tag: string; count: number }[]): Spot[] {
+  const spots = new Map<string, Spot>()
+  for (const { x, y, tag, count } of marks) {
+    if (count <= 0) continue
+    const key = `${x}|${y}`
+    const spot = spots.get(key) ?? { x, y, number: null, lines: [] }
+    spot.lines.push({ tag, count })
+    spots.set(key, spot)
+  }
+  return [...spots.values()].map((spot) =>
+    spot.lines.length === 1 && !spot.lines[0].tag
+      ? { ...spot, number: spot.lines[0].count, lines: [] }
+      : { ...spot, lines: spot.lines.sort((a, b) => compareTags(a.tag, b.tag)) },
+  )
+}
+
+const SIZE = /^(\d{1,3}(\.5|½)?|XXS|XS|S|M|L|XL|XXL|XXXL)$/i
+
+/**
+ * A size to pre-fill from a product: the last token of the label (else the name) when it looks
+ * like a size — one to three digits with an optional .5 or ½, or XXS…XXXL — else "". A longer
+ * number is a product code.
+ */
+export function guessTag(name: string, variantLabel: string | null): string {
+  const last = (variantLabel?.trim() || name.trim()).split(/\s+/).at(-1) ?? ""
+  return SIZE.test(last) ? last : ""
+}
+
+export interface BoardWarning {
+  productId: number
+  name: string
+  pending: number
+}
+
+/** A picture the seller has not answered yet, with the products still waiting on her answer. */
+export interface OpenSent {
+  id: number
+  sentAt: string
+  lines: { productId: number; name: string; qtySent: number }[]
+}
+
+/**
+ * Whether more was asked for than is still to buy, as when she bought it on the list instead of
+ * saving the answer. Until the order is closed, new orders for the product count as asked for.
+ */
+export function overtaken(order: OpenSent, marks: { productId: number; pending: number }[]): boolean {
+  const pending = new Map(marks.map((m) => [m.productId, m.pending]))
+  return order.lines.some((line) => line.qtySent > (pending.get(line.productId) ?? 0))
+}
+
+const MAX_ID = 2_147_483_647
+
+/** What a shared picture asked for, by product id, or null when it cannot be read as that. */
+export function parseShown(value: unknown): Record<number, number> | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null
+  const shown: Record<number, number> = {}
+  for (const [key, count] of Object.entries(value)) {
+    const id = /^\d+$/.test(key) ? Number(key) : 0
+    if (id < 1 || id > MAX_ID || !Number.isInteger(count) || count <= 0) return null
+    shown[id] = count
+  }
+  return shown
+}
+
+export interface BoardPhoto {
+  photo: PhotoInfo
+  marks: BoardMark[]
+  warnings: BoardWarning[]
+  openSent: OpenSent[]
+  toOrderTotal: number
+}
+
+/** Stores A–Z; inside a store, photos with something to order first, then newest first. */
+export function groupBoard(photos: BoardPhoto[]): { store: string; photos: BoardPhoto[] }[] {
+  const stores = new Map<string, BoardPhoto[]>()
+  for (const photo of photos) {
+    const store = photo.photo.store
+    stores.set(store, [...(stores.get(store) ?? []), photo])
+  }
+  return [...stores]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([store, own]) => ({
+      store,
+      // Ids are handed out in order, so the highest is the newest.
+      photos: own.sort(
+        (a, b) => Number(b.toOrderTotal > 0) - Number(a.toOrderTotal > 0) || b.photo.id - a.photo.id,
+      ),
+    }))
+}
