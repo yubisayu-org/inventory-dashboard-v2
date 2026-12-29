@@ -11,37 +11,45 @@ const buttonCls = "min-h-11 md:min-h-0"
 
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : "Something went wrong")
 
-// ─── Which pictures were shared and not yet marked sent ─────────────────────
+// ─── What the pictures shared and not yet marked sent asked for ─────────────
 //
 // Kept outside the components because a picture can be shared from the list, from the open
 // photo or with a whole store, and Sent to seller belongs in all of those places after it.
 // Kept in the browser as well because a phone may drop this page while she is in the chat app.
 
+/** By product id. Empty when the server did not say. */
+type Shown = Record<number, number>
+
 const SHARED_KEY = "product-photos:shared"
-let shared: Set<string> | null = null
+let shared: Map<string, Shown> | null = null
 const listeners = new Set<() => void>()
 
 const sharedKey = (photoId: number, event: string) => `${photoId}|${event}`
 
-function sharedSet(): Set<string> {
+function sharedMap(): Map<string, Shown> {
   if (!shared) {
     try {
-      shared = new Set<string>(JSON.parse(sessionStorage.getItem(SHARED_KEY) ?? "[]"))
+      shared = new Map<string, Shown>(JSON.parse(sessionStorage.getItem(SHARED_KEY) ?? "[]"))
     } catch {
-      shared = new Set()
+      shared = new Map()
     }
   }
   return shared
 }
 
-function setShared(photoIds: number[], event: string, on: boolean) {
-  const set = sharedSet()
-  for (const id of photoIds) {
-    if (on) set.add(sharedKey(id, event))
-    else set.delete(sharedKey(id, event))
-  }
-  try { sessionStorage.setItem(SHARED_KEY, JSON.stringify([...set])) } catch { /* not essential */ }
+function saveShared() {
+  try { sessionStorage.setItem(SHARED_KEY, JSON.stringify([...sharedMap()])) } catch { /* not essential */ }
   for (const notify of listeners) notify()
+}
+
+function rememberShared(photoIds: number[], event: string, shown: Shown[]) {
+  photoIds.forEach((id, i) => sharedMap().set(sharedKey(id, event), shown[i]))
+  saveShared()
+}
+
+function forgetShared(photoId: number, event: string) {
+  sharedMap().delete(sharedKey(photoId, event))
+  saveShared()
 }
 
 function subscribe(notify: () => void) {
@@ -49,8 +57,9 @@ function subscribe(notify: () => void) {
   return () => { listeners.delete(notify) }
 }
 
-function useShared(photoId: number, event: string): boolean {
-  return useSyncExternalStore(subscribe, () => sharedSet().has(sharedKey(photoId, event)), () => false)
+/** What the photo's last shared picture asked for, or undefined when none is waiting on Sent. */
+function useShared(photoId: number, event: string): Shown | undefined {
+  return useSyncExternalStore(subscribe, () => sharedMap().get(sharedKey(photoId, event)), () => undefined)
 }
 
 // ─── Share ──────────────────────────────────────────────────────────────────
@@ -81,13 +90,13 @@ export function ShareButton({ photoIds, event, beforeShare, children }: {
     setSaved([])
     try {
       await beforeShare?.()
-      const left = await sharePictures(photoIds.map((id) => ({
+      const { toSave, shown } = await sharePictures(photoIds.map((id) => ({
         url: `/api/product-photos/${id}/order-picture?event=${encodeURIComponent(event)}`,
         filename: `order-${id}.jpg`,
       })))
-      setSaved(left)
+      setSaved(toSave)
       // Also when they are left to be saved, since she can still send those by hand.
-      setShared(photoIds, event, true)
+      rememberShared(photoIds, event, shown)
     } catch (err) {
       setError(messageOf(err))
     } finally {
@@ -190,7 +199,7 @@ export default function OrderControls({ board, event, beforeShare, onChanged }: 
   onChanged: () => void
 }) {
   const photoId = board.photo.id
-  const wasShared = useShared(photoId, event)
+  const shown = useShared(photoId, event)
   const [sending, setSending] = useState(false)
   // `orderId` is the sent order it was about, or null when it was about Sent itself.
   const [failure, setFailure] = useState<{ orderId: number | null; message: string } | null>(null)
@@ -201,7 +210,7 @@ export default function OrderControls({ board, event, beforeShare, onChanged }: 
   // is spent then: Sent again would record what was ordered since, which it never showed.
   useEffect(() => {
     if (!openBefore || !board.openSent.some((o) => !openBefore.includes(o.id))) return
-    setShared([photoId], event, false)
+    forgetShared(photoId, event)
     setOpenBefore(null)
   }, [openBefore, board, photoId, event])
 
@@ -230,10 +239,11 @@ export default function OrderControls({ board, event, beforeShare, onChanged }: 
       await fetchJson(`/api/product-photos/${photoId}/sent`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ event }),
+        // The picture's own numbers, since more may have been ordered after it was shared.
+        body: JSON.stringify({ event, ...(shown && Object.keys(shown).length > 0 && { shown }) }),
       })
       // What is ordered from now on goes on a new picture, which has to be shared first.
-      setShared([photoId], event, false)
+      forgetShared(photoId, event)
       changed()
     } catch (err) {
       setOpenBefore(board.openSent.map((o) => o.id))
@@ -259,7 +269,7 @@ export default function OrderControls({ board, event, beforeShare, onChanged }: 
       {canShare && (
         <div className="flex flex-wrap gap-2">
           <ShareButton photoIds={[photoId]} event={event} beforeShare={beforeShare}>Share</ShareButton>
-          {wasShared && (
+          {shown && (
             <Button variant="secondary" disabled={sending} onClick={markSent} className={buttonCls}>
               {sending ? "Saving…" : "Sent to seller"}
             </Button>

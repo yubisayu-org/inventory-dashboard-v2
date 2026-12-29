@@ -28,11 +28,15 @@ export async function GET(req: NextRequest, { params }: Params) {
       // A mark with nothing to order has a count of 0, which the drawing leaves out.
       board.marks.map((m) => ({ x: m.x, y: m.y, tag: m.tag, count: m.toOrder })),
     )
+    // What this picture asks for, which Sent to seller hands back: by then there may be more.
+    const shown = Object.fromEntries(
+      board.marks.filter((m) => m.toOrder > 0).map((m) => [m.productId, m.toOrder]))
     return new NextResponse(new Uint8Array(image), {
       headers: {
         "Content-Type": "image/jpeg",
         "Cache-Control": "no-store",
         "Content-Disposition": `inline; filename="order-${found.id}.jpg"`,
+        "X-Order-Shown": JSON.stringify(shown),
       },
     })
   } catch (err) {

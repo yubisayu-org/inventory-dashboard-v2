@@ -181,6 +181,48 @@ test("Sent with nothing to order is refused", async () => {
   assert.equal((await sql`SELECT 1 FROM chat_orders WHERE photo_id = ${id}`).length, 0)
 })
 
+async function sentLines(chatOrderId: number) {
+  const lines = await sql<{ product_id: number; qty_sent: number }[]>`
+    SELECT product_id, qty_sent FROM chat_order_lines WHERE chat_order_id = ${chatOrderId} ORDER BY id`
+  return lines.map((l) => ({ ...l }))
+}
+
+test("Sent records what the picture showed, not an order that arrived after it", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester", { [bag.red]: 2 })
+  assert.deepEqual(await sentLines(id), [{ product_id: bag.red, qty_sent: 2 }])
+  const red = (await boardOf(bag.photoId)).marks.find((m) => m.productId === bag.red)
+  assert.deepEqual([red?.withSeller, red?.toOrder], [2, 1])
+})
+
+test("a picture's number larger than what is left is cut to what is left", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester", { [bag.red]: 5 })
+  assert.deepEqual(await sentLines(id), [{ product_id: bag.red, qty_sent: 3 }])
+})
+
+test("a product the picture did not show is not sent", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester", { [bag.black]: 2 })
+  assert.deepEqual(await sentLines(id), [{ product_id: bag.black, qty_sent: 2 }])
+  assert.deepEqual(perColour(bag, await boardOf(bag.photoId), "toOrder"), [3, 0, 4])
+})
+
+test("a product that is not on this photo is ignored", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester", { [bag.plain]: 3, [bag.red]: 3 })
+  assert.deepEqual(await sentLines(id), [{ product_id: bag.red, qty_sent: 3 }])
+})
+
+test("nothing left of what the picture showed is nothing to send", async () => {
+  const bag = await makeBag()
+  await markProductBought({
+    event: EVENT, productId: bag.red, productName: `${bag.name} - Red`, quantityBought: 3, receipt: "",
+  }, "tester")
+  await assert.rejects(markSent(bag.photoId, EVENT, "tester", { [bag.red]: 3 }), NothingToSendError)
+  assert.equal((await sql`SELECT 1 FROM chat_orders WHERE photo_id = ${bag.photoId}`).length, 0)
+})
+
 test("Sent pressed twice at once asks the seller only once", async () => {
   const bag = await makeBag()
   const results = await Promise.allSettled([

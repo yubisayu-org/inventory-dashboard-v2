@@ -1,6 +1,15 @@
 // Browser only: it hands files to the phone's share sheet.
 
-async function fetchPicture({ url, filename }: { url: string; filename: string }): Promise<File> {
+/** What the server says it drew, by product id. {} when it did not say. */
+function readShown(res: Response): Record<number, number> {
+  try {
+    return JSON.parse(res.headers.get("X-Order-Shown") ?? "{}") ?? {}
+  } catch {
+    return {}
+  }
+}
+
+async function fetchPicture({ url, filename }: { url: string; filename: string }) {
   const res = await fetch(url, { cache: "no-store" }).catch(() => {
     throw new Error("Could not reach the server")
   })
@@ -8,28 +17,35 @@ async function fetchPicture({ url, filename }: { url: string; filename: string }
     const json = await res.json().catch(() => ({}))
     throw new Error(json.error ?? "Failed to draw the picture")
   }
-  return new File([await res.blob()], filename, { type: "image/jpeg" })
+  return { file: new File([await res.blob()], filename, { type: "image/jpeg" }), shown: readShown(res) }
 }
 
 /**
- * Fetches each URL and offers them to the share sheet as JPEG files. Returns object URLs to
- * show for saving when sharing is unavailable or cancelled, else []. The caller revokes them.
+ * Fetches each URL and offers them to the share sheet as JPEG files.
+ *
+ * `toSave`: object URLs to show for saving when sharing is unavailable or cancelled, else [].
+ * The caller revokes them. `shown[i]`: what picture i asked for, by product id ({} when the
+ * server did not say).
  *
  * Throws, with a message to show, when a picture could not be fetched. Nothing is shared
  * then: a set with one missing would look complete to her.
  */
-export async function sharePictures(pictures: { url: string; filename: string }[]): Promise<string[]> {
+export async function sharePictures(
+  pictures: { url: string; filename: string }[],
+): Promise<{ toSave: string[]; shown: Record<number, number>[] }> {
   // All at once, because a phone opens the share sheet only for a short while after the tap.
-  const files = await Promise.all(pictures.map(fetchPicture))
+  const fetched = await Promise.all(pictures.map(fetchPicture))
+  const files = fetched.map((picture) => picture.file)
+  const shown = fetched.map((picture) => picture.shown)
 
   if (navigator.canShare?.({ files })) {
     try {
       await navigator.share({ files })
-      return []
+      return { toSave: [], shown }
     } catch {
       // Cancelled, or refused because the pictures took too long to arrive. Neither is a
       // failure: the pictures are here, so they are given to her to save by hand.
     }
   }
-  return files.map((file) => URL.createObjectURL(file))
+  return { toSave: files.map((file) => URL.createObjectURL(file)), shown }
 }

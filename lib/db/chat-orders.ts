@@ -149,22 +149,38 @@ export async function getBoard(
   })
 }
 
-/** Remembers what the picture asked for, so those pieces leave the next one. */
-export async function markSent(photoId: number, event: string, actor: string): Promise<{ id: number }> {
+/**
+ * Remembers what the picture asked for, so those pieces leave the next one.
+ *
+ * `shown`: what the shared picture asked for, by product id. Each line is recorded as the
+ * smaller of that and what is still to order now, so an order that came in after the picture
+ * was drawn is not taken for one the seller has seen.
+ */
+export async function markSent(
+  photoId: number,
+  event: string,
+  actor: string,
+  shown?: Record<number, number>,
+): Promise<{ id: number }> {
   return withActor(actor, async (tx) => {
     await lockChatOrders(tx)
     const [board] = await getBoard(event, { photoId })
     if (!board) throw new Error("Photo not found.")
-    const asked = board.marks.filter((m) => m.toOrder > 0)
+    const asked = board.marks
+      .map(({ productId, toOrder }) => ({
+        productId,
+        quantity: shown ? Math.min(shown[productId] ?? 0, toOrder) : toOrder,
+      }))
+      .filter((line) => line.quantity > 0)
     if (asked.length === 0) throw new NothingToSendError()
 
     const [order] = await tx<{ id: number }[]>`
       INSERT INTO chat_orders (photo_id, event, created_by)
       VALUES (${photoId}, ${event}, ${actor}) RETURNING id`
-    for (const mark of asked) {
+    for (const { productId, quantity } of asked) {
       await tx`
         INSERT INTO chat_order_lines (chat_order_id, product_id, qty_sent)
-        VALUES (${order.id}, ${mark.productId}, ${mark.toOrder})`
+        VALUES (${order.id}, ${productId}, ${quantity})`
     }
     return { id: order.id }
   })
