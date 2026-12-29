@@ -14,6 +14,7 @@ import SelectionActionBar from "@/components/SelectionActionBar"
 import AddPhotosSheet from "@/components/product-photos/AddPhotosSheet"
 import PhotoSheet from "@/components/product-photos/PhotoSheet"
 import { LinePicture, PhotosToMark, useStoreOrderPhotos } from "@/components/product-photos/StoreOrderPhotos"
+import { chatLines } from "@/lib/chat-order-math"
 
 const INPUT_CLASS =
   "border border-cream-border rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-brand/30 focus:border-brand transition-colors"
@@ -279,6 +280,11 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
   const [addingPhotos, setAddingPhotos] = useState(false)
   const [listingToMark, setListingToMark] = useState(false)
   const [openPhoto, setOpenPhoto] = useState<{ id: number; event: string } | null>(null)
+  // Lines marked on a Chat Order photo are listed in that tab. Here they are left out until
+  // she asks for them, as when a seller is short and the piece is bought in a store instead.
+  // While the marks are loading, or if they cannot be loaded, nothing is known to be one,
+  // so every line is listed.
+  const [showChat, setShowChat] = useState(false)
 
   const fetchItems = useCallback((event?: string, silent = false) => {
     if (!silent) setLoading(true)
@@ -391,16 +397,38 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
     })
   }
 
-  const filteredItems = useMemo(() => {
-    if (!search.trim()) return items
+  const chatItems = useMemo(() => chatLines(items, marks), [items, marks])
+  const listedItems = useMemo(() => {
+    if (showChat || chatItems.length === 0) return items
+    const chat = new Set(chatItems)
+    return items.filter((i) => !chat.has(i))
+  }, [items, chatItems, showChat])
+
+  // Nothing she cannot see is bought by a bulk action: a line that leaves the list, because
+  // the switch was turned off or it was just marked on a Chat Order photo, leaves the selection.
+  useEffect(() => {
+    if (showChat || chatItems.length === 0) return
+    const hidden = new Set(chatItems.map(selKey))
+    setSelected((prev) => ([...prev].some((k) => hidden.has(k)) ? new Set([...prev].filter((k) => !hidden.has(k))) : prev))
+  }, [chatItems, showChat])
+
+  const searched = useCallback((from: ShoppingListItem[]) => {
+    if (!search.trim()) return from
     const q = search.toLowerCase()
-    return items.filter(
+    return from.filter(
       (i) =>
         i.productName.toLowerCase().includes(q) ||
         i.event.toLowerCase().includes(q) ||
         (i.store ?? "").toLowerCase().includes(q),
     )
-  }, [items, search])
+  }, [search])
+
+  const filteredItems = useMemo(() => searched(listedItems), [searched, listedItems])
+  // A name she searches for is never simply missing: the lines it matches in Chat Order are counted.
+  const chatMatches = useMemo(
+    () => (showChat || !search.trim() ? 0 : searched(chatItems).length),
+    [showChat, search, searched, chatItems],
+  )
 
   const grouped = useMemo(() => groupItems(filteredItems), [filteredItems])
   // Desktop-only state (see above) — mobile's own render loop reads collapsedEvents/
@@ -494,8 +522,28 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
               {toMark.length} photo{toMark.length === 1 ? "" : "s"} to mark
             </button>
           )}
+          {chatItems.length > 0 && (
+            <label className="inline-flex items-center gap-2 min-h-11 md:min-h-0 text-sm text-muted-strong cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={showChat}
+                onChange={(e) => setShowChat(e.target.checked)}
+                className="w-5 h-5 md:w-4 md:h-4 shrink-0 accent-brand cursor-pointer"
+              />
+              <span>Show Chat Order items <span className="tabular-nums">({chatItems.length})</span></span>
+            </label>
+          )}
         </div>
       </div>
+
+      {chatMatches > 0 && (
+        <p role="status" className="mb-3 text-sm text-muted-strong">
+          {chatMatches} matching item{chatMatches === 1 ? " is" : "s are"} in Chat Order.{" "}
+          <button type="button" onClick={() => setShowChat(true)} className="min-h-11 md:min-h-0 text-brand hover:underline">
+            Show
+          </button>
+        </p>
+      )}
 
       {listingToMark && toMark.length > 0 && (
         <PhotosToMark photos={toMark} onOpen={(id) => setOpenPhoto({ id, event: selectedEvent })} />

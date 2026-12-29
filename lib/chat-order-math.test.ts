@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import {
-  groupBoard, guessTag, overtaken, parseShown, spotsOf, toOrder, type BoardPhoto, type OpenSent,
+  chatLines, groupBoard, guessTag, overtaken, parseShown, spotsOf, toOrder, type BoardPhoto, type OpenSent,
 } from "./chat-order-math"
 
 test("a picture asks for what is not already with the seller, and never less than nothing", () => {
@@ -111,4 +111,20 @@ test("numbers that are not a picture's are unreadable, all of them", () => {
     { "12": 3, "13": 0 },
   ]
   for (const value of unreadable) assert.equal(parseShown(value), null, JSON.stringify(value))
+})
+
+test("a line is a Chat item only when its product is on a Chat Order photo", () => {
+  const lines = [
+    { productId: 1, event: "A" },
+    { productId: 2, event: "A" },
+    { productId: 3, event: "A" },
+    { productId: 1, event: "B" },
+  ]
+  const marks = { 1: { label: "chat" }, 2: { label: "store" } }
+  // Every trip's line of the product, since the mark belongs to the product and not to a trip.
+  assert.deepEqual(chatLines(lines, marks), [lines[0], lines[3]])
+})
+
+test("with no marks known, nothing is a Chat item", () => {
+  assert.deepEqual(chatLines([{ productId: 1 }], {}), [])
 })
