@@ -124,6 +124,11 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
     return () => { loads.current++ }
   }, [load])
 
+  // A save that began before she switched between the short list and all products must
+  // reload with the switch as it is now, not as it was when the save began.
+  const latestLoad = useRef(load)
+  useEffect(() => { latestLoad.current = load }, [load])
+
   useEffect(() => {
     if (placingProductId === null) return
     let live = true
@@ -222,7 +227,7 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
 
   async function changed() {
     onChanged()
-    await load()
+    await latestLoad.current()
   }
 
   /** One change at a time, with whatever refuses it shown to her. */
@@ -663,6 +668,7 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                         initialQuery={`${photo.store} `}
                         searchUrl={`/api/product-photos/products?event=${encodeURIComponent(event)}${allProducts ? "" : "&only=tobuy"}`}
                         stacked
+                        emptyText={allProducts ? "No product matches." : "Nothing on the shopping list matches."}
                         alreadyAddedIds={new Set(marks.map((m) => m.productId))}
                         onPick={({ id }) => pick(id)}
                       />

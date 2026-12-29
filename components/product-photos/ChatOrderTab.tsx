@@ -164,7 +164,8 @@ function PhotoCard({ board, event, onOpen, onChanged }: {
           className={`absolute inset-0 block w-full h-full object-cover ${dimmed ? "opacity-40" : ""}`}
         />
         {/* A number follows its mark to where the crop put it. One whose mark was cut away is
-            pulled back to the edge by the badge itself, so no number goes missing. */}
+            pulled back to the edge by the badge itself; two of those can land on each other,
+            and the counts under the card are the ones to go by. */}
         {spotsOf(marks.map((m) => ({ ...coverPoint(m, photo.width, photo.height), tag: m.tag, count: m.toOrder }))).map((spot) => (
           <SpotBadge key={`${spot.x}|${spot.y}`} spot={spot} />
         ))}

@@ -12,6 +12,7 @@ export default function ProductSearchPicker({
   initialQuery = "",
   searchUrl = DEFAULT_SEARCH_URL,
   stacked = false,
+  emptyText,
 }: {
   alreadyAddedIds: Set<number>
   onPick: (product: Product) => Promise<void> | void
@@ -24,11 +25,15 @@ export default function ProductSearchPicker({
   searchUrl?: string
   /** For a narrow column: the name on a line of its own, the store and price under it, and a taller list. */
   stacked?: boolean
+  /** Said when a search has come back with nothing, so an empty list is not taken for one still loading. */
+  emptyText?: string
 }) {
   const [query, setQuery] = useState(initialQuery)
   const [results, setResults] = useState<Product[]>([])
   const [loading, setLoading] = useState(false)
   const [more, setMore] = useState(false)
+  // The query the list on screen answers, or null before any answer.
+  const [answered, setAnswered] = useState<string | null>(null)
   // A double-click (or a slow round trip + a second, impatient click) must
   // not fire two attach requests for the same product before the first one
   // lands: alreadyAddedIds only greys a product out AFTER the attach
@@ -45,20 +50,30 @@ export default function ProductSearchPicker({
     if (query.trim().length < 2) {
       setResults([])
       setMore(false)
+      setAnswered(null)
+      // A search still on its way is dropped below, so it will not clear this itself.
+      setLoading(false)
       return
     }
+    // An answer that arrives after a newer search began must not replace the newer one's.
+    let stale = false
     const handle = setTimeout(async () => {
       setLoading(true)
       try {
         const res = await fetch(`${searchUrl}${searchUrl.includes("?") ? "&" : "?"}q=${encodeURIComponent(query)}`)
         const data = await res.json()
+        if (stale) return
         setResults(data.products ?? [])
         setMore(data.more === true)
+        setAnswered(query)
       } finally {
-        setLoading(false)
+        if (!stale) setLoading(false)
       }
     }, 300)
-    return () => clearTimeout(handle)
+    return () => {
+      stale = true
+      clearTimeout(handle)
+    }
   }, [query, searchUrl])
 
   async function handlePick(p: Product) {
@@ -112,6 +127,9 @@ export default function ProductSearchPicker({
           )
         })}
       </div>
+      {emptyText && !loading && answered === query && results.length === 0 && (
+        <p className="text-xs text-faint">{emptyText}</p>
+      )}
       {more && <p className="text-xs text-faint">More match than are listed. Type a word from the name, or its code.</p>}
     </div>
   )
