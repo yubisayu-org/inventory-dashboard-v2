@@ -4,8 +4,9 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import Button from "@/components/Button"
 import ProductSearchPicker from "@/components/ProductSearchPicker"
 import OrderControls from "@/components/product-photos/OrderControls"
+import SpotBadge from "@/components/product-photos/SpotBadge"
 import { useModalDismiss } from "@/hooks/useModalDismiss"
-import { guessTag, type BoardMark, type BoardPhoto } from "@/lib/chat-order-math"
+import { guessTag, spotsOf, type BoardMark, type BoardPhoto } from "@/lib/chat-order-math"
 import { nearestSpot, tapToPoint } from "@/lib/photo-tap"
 
 /** How near a dot a tap must land to mean that dot, in screen pixels: about a fingertip. */
@@ -79,6 +80,8 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
   const [imageTries, setImageTries] = useState(0)
   const [searching, setSearching] = useState(false)
   const [armed, setArmed] = useState<Product | null>(null)
+  // What she made of the armed product's size, or null while it is still the guess.
+  const [typedSize, setTypedSize] = useState<string | null>(null)
   const [joining, setJoining] = useState<Joining | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -117,6 +120,13 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
   }, [placingProductId])
 
   const marks = board?.marks ?? []
+  const armedMark = marks.find((m) => m.productId === armed?.id)
+  const size = typedSize ?? (armed ? guessTag(armed.name, armed.variantLabel) : "")
+
+  // The numbers the shared picture would show. The other spots, and all of them without a
+  // trip, keep a plain dot.
+  const badges = event ? spotsOf(marks.map((m) => ({ x: m.x, y: m.y, tag: m.tag, count: m.toOrder }))) : []
+  const isAt = (a: Point, b: Point) => a.x === b.x && a.y === b.y
 
   function close() {
     // On an iPhone tapping a button leaves the cursor where it was, and a tag is saved when
@@ -127,6 +137,7 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
 
   function disarm() {
     setArmed(null)
+    setTypedSize(null)
     setJoining(null)
   }
 
@@ -135,6 +146,7 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
 
   function arm(product: Product) {
     setArmed(product)
+    setTypedSize(null)
     setJoining(null)
     setSearching(false)
     setError(null)
@@ -180,7 +192,6 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
     if (!armed || joining || busy || image !== "ready") return
     const box = e.currentTarget.getBoundingClientRect()
     const point = tapToPoint(e.clientX, e.clientY, box)
-    const own = marks.find((m) => m.productId === armed.id)
     const others = marks.filter((m) => m.productId !== armed.id)
 
     const spot = nearestSpot(e.clientX, e.clientY, box, others, JOIN_REACH)
@@ -192,7 +203,7 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
         product: armed,
         point: { x: spot.x, y: spot.y },
         tapped: point,
-        tag: own?.tag || guessTag(armed.name, armed.variantLabel),
+        tag: armedMark?.tag || size,
         untagged: untagged
           ? { product: productOf(untagged), tag: guessTag(untagged.name, untagged.variantLabel) }
           : null,
@@ -200,13 +211,13 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
       return
     }
 
-    placeAlone(armed, point)
+    placeAlone(armed, point, size)
   }
 
-  function placeAlone(product: Product, point: Point) {
+  /** `tag` is what the screen shows as its size. A mark that is only moved keeps its own. */
+  function placeAlone(product: Product, point: Point, tag: string) {
     const moving = marks.some((m) => m.productId === product.id)
-    const tag = moving ? undefined : guessTag(product.name, product.variantLabel)
-    void run(() => putMark(product.id, point, tag))
+    void run(() => putMark(product.id, point, moving ? undefined : tag.trim()))
   }
 
   function join(e: React.FormEvent) {
@@ -323,7 +334,7 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                 type="button"
                 variant="secondary"
                 disabled={busy}
-                onClick={() => placeAlone(joining.product, joining.tapped)}
+                onClick={() => placeAlone(joining.product, joining.tapped, joining.tag)}
                 className="min-h-11 md:min-h-0"
               >
                 Place separately
@@ -338,7 +349,7 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
             </div>
           </form>
         ) : armed && (
-          <div className="shrink-0 pl-5 pr-3 py-2 border-b border-cream-border bg-brand-light flex items-center gap-2">
+          <div className="shrink-0 pl-5 pr-3 py-2 border-b border-cream-border bg-brand-light flex flex-wrap items-center gap-2">
             <p role="status" className="flex-1 min-w-0 text-sm text-foreground break-words">
               {busy ? "Saving…"
                 : image === "loading" ? "Loading the photo…"
@@ -346,6 +357,21 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                 : <>Tap the photo where <strong>{armed.name}</strong> sits</>}
             </p>
             <Button variant="secondary" disabled={busy} onClick={disarm} className="shrink-0 min-h-11 md:min-h-0">Cancel</Button>
+            {/* Shown before the tap, because it is drawn on the picture the seller gets. A tap
+                on the photo works while the cursor is still in here. */}
+            {board && !armedMark && (
+              <label className="basis-full flex items-center gap-3">
+                <span className="text-sm text-muted-strong">Size on the picture</span>
+                <input
+                  value={size}
+                  onChange={(e) => setTypedSize(e.target.value)}
+                  disabled={busy}
+                  maxLength={MAX_TAG_LENGTH}
+                  placeholder="None"
+                  className={`w-24 shrink-0 ${tagInputCls}`}
+                />
+              </label>
+            )}
           </div>
         )}
         {error && (
@@ -377,7 +403,14 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                       armed && image === "ready" ? "cursor-crosshair ring-2 ring-brand" : ""
                     }`}
                   />
-                  {marks.map((m) => (
+                  {badges.map((spot) => (
+                    <SpotBadge
+                      key={`${spot.x}|${spot.y}`}
+                      spot={spot}
+                      selected={armedMark !== undefined && isAt(armedMark, spot)}
+                    />
+                  ))}
+                  {marks.filter((m) => !badges.some((spot) => isAt(m, spot))).map((m) => (
                     <span
                       key={m.productId}
                       style={{ left: `${m.x * 100}%`, top: `${m.y * 100}%` }}
