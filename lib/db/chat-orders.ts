@@ -41,7 +41,7 @@ interface OpenLine {
   chatOrderId: number
   photoId: number
   sentAt: Date
-  // Null on a sent order with no line left to answer.
+  // Null on a sent order with no lines left, its products having been deleted.
   productId: number | null
   name: string
   qtySent: number
@@ -184,7 +184,8 @@ export async function undoSent(chatOrderId: number, actor: string): Promise<void
   await withActor(actor, async (tx) => {
     await lockChatOrders(tx)
     await openOrder(chatOrderId, tx)
-    // A confirmed line has been bought already, even when the rest of the answer failed.
+    // An answer confirms its lines and closes the order together, so this should never be found.
+    // It is checked because a confirmed line has been bought, and undoing would hide that.
     const confirmed = await tx`
       SELECT 1 FROM chat_order_lines
        WHERE chat_order_id = ${chatOrderId} AND qty_confirmed IS NOT NULL LIMIT 1`
@@ -196,21 +197,19 @@ export async function undoSent(chatOrderId: number, actor: string): Promise<void
 /**
  * Buys what the seller confirmed and closes the order; the rest goes back to being to buy.
  *
- * Buying commits one product at a time, so this cannot be undone as a whole. Every line is
- * therefore checked before the first is bought, and each is recorded as soon as it is, so
- * saving again after a failure carries on from the lines not yet recorded.
+ * One transaction, so an answer is saved whole or not at all: after a failure nothing is
+ * bought, and saving it again is safe.
  *
- * `bought` covers the products bought by this call, not those an earlier one had recorded.
+ * `buy` is there for the tests, to make a purchase fail. Nothing else should pass it.
  */
 export async function answerSent(
   chatOrderId: number,
   input: { confirmed: Record<number, number>; receipt: string },
   actor: string,
+  buy: typeof markProductBought = markProductBought,
 ): Promise<{ bought: Record<number, number> }> {
   const receipt = input.receipt.trim()
 
-  // This transaction holds the lock throughout and closes the order at the end. The lines are
-  // written outside it on purpose: they must survive if a later one fails.
   return withActor(actor, async (tx) => {
     await lockChatOrders(tx)
     const { event } = await openOrder(chatOrderId, tx)
@@ -218,8 +217,15 @@ export async function answerSent(
       SELECT l.id, l.product_id AS "productId", p.name, l.qty_sent AS "qtySent"
         FROM chat_order_lines l
         JOIN products p ON p.id = l.product_id
-       WHERE l.chat_order_id = ${chatOrderId} AND l.qty_confirmed IS NULL
+       WHERE l.chat_order_id = ${chatOrderId}
        ORDER BY l.id`
+
+    // Buying writes back a total worked out from what it read. So a purchase of the same goods
+    // already under way on the Shopping List is waited for here, and counted, not overwritten.
+    await tx`
+      SELECT id FROM orders
+       WHERE event = ${event} AND product_id = ANY(${lines.map((l) => l.productId)})
+       ORDER BY id FOR UPDATE`
     const pending = await pendingByProduct(event)
 
     const answers = lines.map((line) => {
@@ -243,11 +249,14 @@ export async function answerSent(
     const bought: Record<number, number> = {}
     for (const { id, productId, name, quantity } of answers) {
       if (quantity > 0) {
-        await markProductBought(
-          { event, productId, productName: name, quantityBought: quantity, receipt }, actor)
+        const { excessUnits } = await buy(
+          { event, productId, productName: name, quantityBought: quantity, receipt }, actor, tx)
+        if (excessUnits > 0) {
+          throw new AnswerTooLargeError(
+            `${name}: some of these were bought elsewhere meanwhile, so ${quantity} is now ${excessUnits} too many.`)
+        }
       }
-      await withActor(actor, (line) => line`
-        UPDATE chat_order_lines SET qty_confirmed = ${quantity} WHERE id = ${id}`)
+      await tx`UPDATE chat_order_lines SET qty_confirmed = ${quantity} WHERE id = ${id}`
       bought[productId] = quantity
     }
 

@@ -263,23 +263,75 @@ test("a seller with none of a colour closes the wait and buys nothing of it", as
   assert.deepEqual(photo.openSent, [])
 })
 
-test("an answer that stopped halfway is finished by saving it again, buying nothing twice", async () => {
+async function assertNothingWritten(bag: Bag, chatOrderId: number, alreadyBought = [0, 0, 0]) {
+  assert.deepEqual(await bought(bag), alreadyBought)
+  const lines = await sql`SELECT qty_confirmed FROM chat_order_lines WHERE chat_order_id = ${chatOrderId}`
+  assert.deepEqual(lines.map((l) => l.qty_confirmed), [null, null, null])
+  const [saved] = await sql`SELECT answered_at FROM chat_orders WHERE id = ${chatOrderId}`
+  assert.equal(saved.answered_at, null)
+  assert.equal((await excessOf(bag)).length, 0)
+}
+
+test("an answer that fails part-way leaves nothing bought", async () => {
   const bag = await makeBag()
   const { id } = await markSent(bag.photoId, EVENT, "tester")
   await order(bag.red, 5) // so buying Red a second time would not run out of pieces to buy
-  await markProductBought({
-    event: EVENT, productId: bag.red, productName: `${bag.name} - Red`, quantityBought: 2, receipt: "INV-1",
-  }, "tester")
-  await sql`
-    UPDATE chat_order_lines SET qty_confirmed = 2 WHERE chat_order_id = ${id} AND product_id = ${bag.red}`
 
-  const waiting = await boardOf(bag.photoId)
-  assert.deepEqual(waiting.openSent[0].lines.map((l) => l.productId), [bag.black, bag.white])
-  await assert.rejects(undoSent(id, "tester"), AlreadyAnsweredError)
+  let calls = 0
+  const failsOnTheSecond: typeof markProductBought = async (...args) => {
+    if (++calls === 2) throw new Error("connection lost")
+    return markProductBought(...args)
+  }
+  await assert.rejects(answerSent(id, answer(bag, 2, 2, 2), "tester", failsOnTheSecond), /connection lost/)
+  assert.equal(calls, 2)
+  await assertNothingWritten(bag, id)
 
-  await answerSent(id, answer(bag, 2, 2, 2, "INV-1"), "tester")
+  await answerSent(id, answer(bag, 2, 2, 2), "tester")
   assert.deepEqual(await bought(bag), [2, 2, 2])
   assert.deepEqual((await boardOf(bag.photoId)).openSent, [])
+})
+
+test("a piece bought elsewhere during the answer refuses the whole answer", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester")
+  // White comes last, so Red and Black are bought by then. Buying one more than is wanted
+  // leaves the same surplus as someone else having bought one first.
+  const oneTooMany: typeof markProductBought = (data, ...rest) =>
+    markProductBought(
+      data.productId === bag.white ? { ...data, quantityBought: data.quantityBought + 1 } : data, ...rest)
+  await assert.rejects(answerSent(id, answer(bag, 3, 2, 4), "tester", oneTooMany), (err: unknown) => {
+    assert.ok(err instanceof AnswerTooLargeError)
+    assert.match(err.message, /- White/)
+    return true
+  })
+  await assertNothingWritten(bag, id)
+})
+
+test("an answer waits for a purchase already under way, and counts it", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester")
+  let answering: Promise<unknown> | undefined
+  await sql.begin(async (tx) => {
+    await tx`UPDATE orders SET unit_buy = 1 WHERE event = ${EVENT} AND product_id = ${bag.red}`
+    answering = assert.rejects(answerSent(id, answer(bag, 3, 2, 4), "tester"), AnswerTooLargeError)
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  })
+  await answering
+  await assertNothingWritten(bag, id, [1, 0, 0])
+})
+
+test("Buy on the Shopping List still fills orders and keeps the surplus", async () => {
+  const bag = await makeBag()
+  const result = await markProductBought({
+    event: EVENT, productId: bag.red, productName: `${bag.name} - Red`, quantityBought: 5, receipt: "INV-2",
+  }, "tester")
+  assert.equal(result.filledOrderIds.length, 1)
+  assert.equal(result.excessUnits, 2)
+  assert.deepEqual({ ...(await boughtOf(bag.red)) }, { bought: 3, receipts: ["INV-2"] })
+  const surplus = await sql`
+    SELECT unit_buy, receipt FROM excess_purchase
+     WHERE event = ${EVENT} AND items = ${`${bag.name} - Red`}`
+  assert.deepEqual(surplus.map((r) => ({ ...r })), [{ unit_buy: 2, receipt: "INV-2" }])
 })
 
 test("an answer saved twice at once buys only once", async () => {
@@ -322,6 +374,15 @@ test("Sent can be undone until it is answered", async () => {
   await assert.rejects(undoSent(second.id, "tester"), AlreadyAnsweredError)
   await assert.rejects(answerSent(second.id, answer(bag, 1, 0, 0), "tester"), AlreadyAnsweredError)
   assert.deepEqual(await bought(bag), [1, 0, 0])
+})
+
+test("an order with a confirmed line cannot be undone, even while it is open", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester")
+  await sql`
+    UPDATE chat_order_lines SET qty_confirmed = 2 WHERE chat_order_id = ${id} AND product_id = ${bag.red}`
+  await assert.rejects(undoSent(id, "tester"), AlreadyAnsweredError)
+  assert.equal((await sql`SELECT 1 FROM chat_orders WHERE id = ${id}`).length, 1)
 })
 
 test("the family's unmarked colours are suggested", async () => {

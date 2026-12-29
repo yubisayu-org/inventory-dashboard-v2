@@ -65,11 +65,12 @@ export function spotsOf(marks: { x: number; y: number; tag: string; count: numbe
   )
 }
 
-const SIZE = /^(\d+(\.5|½)?|XXS|XS|S|M|L|XL|XXL|XXXL)$/i
+const SIZE = /^(\d{1,3}(\.5|½)?|XXS|XS|S|M|L|XL|XXL|XXXL)$/i
 
 /**
  * A size to pre-fill from a product: the last token of the label (else the name) when it looks
- * like a size — digits with an optional .5 or ½, or XXS…XXXL — else "".
+ * like a size — one to three digits with an optional .5 or ½, or XXS…XXXL — else "". A longer
+ * number is a product code.
  */
 export function guessTag(name: string, variantLabel: string | null): string {
   const last = (variantLabel?.trim() || name.trim()).split(/\s+/).at(-1) ?? ""

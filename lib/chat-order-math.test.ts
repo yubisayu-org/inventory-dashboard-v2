@@ -55,6 +55,8 @@ test("a size is guessed from the end of the label, else of the name", () => {
   assert.equal(guessTag("x", "Black 41½"), "41½")
   assert.equal(guessTag("Tee", "Navy XL"), "XL")
   assert.equal(guessTag("Moon Bag - Brown", "Brown"), "")
+  assert.equal(guessTag("Sneaker 245", null), "245")
+  assert.equal(guessTag("Bag 10103", null), "", "a product code is no size")
   assert.equal(guessTag("", null), "")
 })
 
