@@ -26,7 +26,8 @@ async function handleGET(req: NextRequest) {
   try {
     const [items, excessPending] = await Promise.all([
       getArrivalList(event, route),
-      getExcessArrivalPending(event),
+      // Stock follows the same tab as the orders it travelled with.
+      getExcessArrivalPending(event, route),
     ])
     return NextResponse.json({ items, excessPending }, { headers: { "Cache-Control": "no-store" } })
   } catch (err) {

@@ -1434,33 +1434,40 @@ export async function getArrivalList(event?: string, route?: string): Promise<Ar
 // excess_purchase rows dispatched but not yet arrived. Mirrors
 // getExcessDispatchPending one stage later — see lib/db/dispatch.ts.
 
-export async function getExcessArrivalPending(event?: string): Promise<ExcessTransitItem[]> {
-  const rows = event
-    ? await sql`
-        WITH product_store AS (SELECT name, MIN(store) AS store FROM products GROUP BY name)
-        SELECT e.id, e.event, e.items, e.reason, e.unit_buy,
-               COALESCE(e.unit_dispatch, 0) AS unit_dispatch,
-               COALESCE(e.unit_arrive, 0) AS unit_arrive,
-               e.receipt, COALESCE(ps.store, '') AS store
-        FROM excess_purchase e
-        LEFT JOIN product_store ps ON ps.name = e.items
-        WHERE e.unit_dispatch IS NOT NULL
-          AND (e.unit_arrive IS NULL OR e.unit_arrive < e.unit_dispatch)
-          AND e.event = ${event}
-        ORDER BY e.id ASC
-      `
-    : await sql`
-        WITH product_store AS (SELECT name, MIN(store) AS store FROM products GROUP BY name)
-        SELECT e.id, e.event, e.items, e.reason, e.unit_buy,
-               COALESCE(e.unit_dispatch, 0) AS unit_dispatch,
-               COALESCE(e.unit_arrive, 0) AS unit_arrive,
-               e.receipt, COALESCE(ps.store, '') AS store
-        FROM excess_purchase e
-        LEFT JOIN product_store ps ON ps.name = e.items
-        WHERE e.unit_dispatch IS NOT NULL
-          AND (e.unit_arrive IS NULL OR e.unit_arrive < e.unit_dispatch)
-        ORDER BY e.id ASC
-      `
+export async function getExcessArrivalPending(event?: string, route?: string): Promise<ExcessTransitItem[]> {
+  const ev = event ?? null
+  // Same reading of a route as getArrivalList above: "all" and undefined mean
+  // unfiltered, "other" names a receipt no known code starts.
+  const rt = route && route !== "all" ? route : null
+
+  // The route is read off the front of the dispatch receipt with the same
+  // longest-code-first match the customer lines use, so a stock line and the
+  // orders it travelled with always land on the same tab. A joined receipt
+  // ("MNC-1, CJI-4") is matched whole, by its first code — exactly as an
+  // order's is.
+  const rows = await sql`
+    WITH product_store AS (SELECT name, MIN(store) AS store FROM products GROUP BY name)
+    SELECT e.id, e.event, e.items, e.reason, e.unit_buy,
+           COALESCE(e.unit_dispatch, 0) AS unit_dispatch,
+           COALESCE(e.unit_arrive, 0) AS unit_arrive,
+           e.receipt, COALESCE(ps.store, '') AS store,
+           COALESCE(e.dispatch_receipt, '') AS dispatch_receipt,
+           COALESCE(to_char(e.dispatched_at, 'YYYY-MM-DD'), '') AS dispatched_at
+      FROM excess_purchase e
+      LEFT JOIN product_store ps ON ps.name = e.items
+      LEFT JOIN LATERAL (
+        SELECT dp.route_key
+          FROM dispatch_route_prefixes dp
+         WHERE upper(btrim(COALESCE(e.dispatch_receipt, ''))) LIKE dp.prefix || '%'
+         ORDER BY length(dp.prefix) DESC
+         LIMIT 1
+      ) rt ON TRUE
+     WHERE e.unit_dispatch IS NOT NULL
+       AND (e.unit_arrive IS NULL OR e.unit_arrive < e.unit_dispatch)
+       AND (${ev}::text IS NULL OR e.event = ${ev})
+       AND (${rt}::text IS NULL OR COALESCE(rt.route_key, 'other') = ${rt})
+     ORDER BY e.id ASC
+  `
   return rows.map((r) => ({
     rowNumber: r.id as number,
     event: r.event as string,
@@ -1472,6 +1479,8 @@ export async function getExcessArrivalPending(event?: string): Promise<ExcessTra
     unitArrive: r.unit_arrive as number,
     pending: (r.unit_dispatch as number) - (r.unit_arrive as number),
     receipt: (r.receipt as string) ?? "",
+    dispatchReceipt: r.dispatch_receipt as string,
+    dispatchedAt: r.dispatched_at as string,
   }))
 }
 

@@ -171,7 +171,9 @@ export async function getExcessDispatchPending(event?: string): Promise<ExcessTr
         SELECT e.id, e.event, e.items, e.reason, e.unit_buy,
                COALESCE(e.unit_dispatch, 0) AS unit_dispatch,
                COALESCE(e.unit_arrive, 0) AS unit_arrive,
-               e.receipt, COALESCE(ps.store, '') AS store
+               e.receipt, COALESCE(ps.store, '') AS store,
+               COALESCE(e.dispatch_receipt, '') AS dispatch_receipt,
+               COALESCE(to_char(e.dispatched_at, 'YYYY-MM-DD'), '') AS dispatched_at
         FROM excess_purchase e
         LEFT JOIN product_store ps ON ps.name = e.items
         WHERE e.unit_buy IS NOT NULL
@@ -184,7 +186,9 @@ export async function getExcessDispatchPending(event?: string): Promise<ExcessTr
         SELECT e.id, e.event, e.items, e.reason, e.unit_buy,
                COALESCE(e.unit_dispatch, 0) AS unit_dispatch,
                COALESCE(e.unit_arrive, 0) AS unit_arrive,
-               e.receipt, COALESCE(ps.store, '') AS store
+               e.receipt, COALESCE(ps.store, '') AS store,
+               COALESCE(e.dispatch_receipt, '') AS dispatch_receipt,
+               COALESCE(to_char(e.dispatched_at, 'YYYY-MM-DD'), '') AS dispatched_at
         FROM excess_purchase e
         LEFT JOIN product_store ps ON ps.name = e.items
         WHERE e.unit_buy IS NOT NULL
@@ -202,6 +206,9 @@ export async function getExcessDispatchPending(event?: string): Promise<ExcessTr
     unitArrive: r.unit_arrive as number,
     pending: (r.unit_buy as number) - (r.unit_dispatch as number),
     receipt: (r.receipt as string) ?? "",
+    // Already set on a row dispatched in part: what has left so far.
+    dispatchReceipt: r.dispatch_receipt as string,
+    dispatchedAt: r.dispatched_at as string,
   }))
 }
 

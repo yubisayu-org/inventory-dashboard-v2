@@ -137,7 +137,14 @@ export interface ExcessTransitItem {
   unitDispatch: number
   unitArrive: number
   pending: number
+  /** The PURCHASE receipt — what the units were bought under. Not the box. */
   receipt: string
+  /** The box the units left in: the dispatch tracking text exactly as stored,
+   *  "" when dispatched without one. Two partial dispatches are stored joined
+   *  ("MNC-1, CJI-4"), the same way an order's are. */
+  dispatchReceipt: string
+  /** When it left, YYYY-MM-DD. "" before departure dates were recorded. */
+  dispatchedAt: string
 }
 
 export interface InvoiceOrderLine {
