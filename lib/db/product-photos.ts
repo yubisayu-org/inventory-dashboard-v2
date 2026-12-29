@@ -1,6 +1,7 @@
 import sql from "../db-pool"
 import type { DBExecutor } from "./actor"
 import { tsToString } from "./helpers"
+import { searchPatterns } from "../product-search"
 
 export type PhotoLabel = "chat" | "store"
 
@@ -246,4 +247,56 @@ export async function getLineMarks(db: DBExecutor = sql): Promise<Record<number,
     v: String(((r.updated_at ?? r.created_at) as Date).getTime()),
     label: r.label as PhotoLabel,
   }]))
+}
+
+export interface ProductToMark {
+  id: number
+  name: string
+  store: string
+  price: number
+  /** Ordered and still to buy, and on no photo yet: what she most likely came to mark. */
+  toMark: boolean
+}
+
+/**
+ * The active products a search finds, for marking one on a photo. Every word must be in
+ * the name or the store, each on its own: the search starts on the photo's store, and what
+ * she types after it narrows that store down.
+ *
+ * Listed first are the products with pieces still to buy that are on no photo yet, for the
+ * trip given or else for any trip, so a store with hundreds of products opens on the few
+ * she came to mark. That is only an order to list in: the numbers to buy are the board's.
+ * `more` says the list was cut short.
+ */
+export async function searchProductsToMark(
+  query: string,
+  { event = "", limit = 50 }: { event?: string; limit?: number } = {},
+  db: DBExecutor = sql,
+): Promise<{ products: ProductToMark[]; more: boolean }> {
+  if (query.trim().length < 2) return { products: [], more: false }
+  const everyWord = searchPatterns(query)
+    .map((pattern) => db`(p.name ILIKE ${pattern} OR p.store ILIKE ${pattern})`)
+    .reduce((all, one) => db`${all} AND ${one}`)
+  const rows = await db`
+    SELECT p.id, p.name, p.store, p.price,
+      (
+        NOT EXISTS (SELECT 1 FROM product_photo_marks m WHERE m.product_id = p.id)
+        AND EXISTS (
+          SELECT 1 FROM orders o
+          WHERE o.product_id = p.id
+            AND o.unit > COALESCE(o.unit_buy, 0)
+            AND (${event} = '' OR o.event = ${event})
+        )
+      ) AS to_mark
+    FROM products p
+    WHERE p.is_active AND ${everyWord}
+    ORDER BY to_mark DESC, p.name
+    LIMIT ${limit + 1}`
+  return {
+    products: rows.slice(0, limit).map((r) => ({
+      id: r.id as number, name: r.name as string, store: r.store as string, price: Number(r.price),
+      toMark: r.to_mark as boolean,
+    })),
+    more: rows.length > limit,
+  }
 }

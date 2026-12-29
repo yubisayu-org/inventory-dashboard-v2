@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import sql from "../db-pool"
 import { deleteProduct } from "./catalog"
 import {
-  createPhoto, getPhoto, updatePhoto, deletePhoto, setMark, setMarkTag, removeMark, getMarksByProduct, getLineMarks,
+  createPhoto, getPhoto, updatePhoto, deletePhoto, setMark, setMarkTag, removeMark, getMarksByProduct, getLineMarks, searchProductsToMark,
   MarkTakenError, PhotoBusyError, ProductMarkedError, TagNeededError,
 } from "./product-photos"
 
@@ -268,4 +268,43 @@ test("a list learns each marked product's photo, and whether that photo is for C
   await updatePhoto(photo.id, { label: "store" })
   lines = await getLineMarks()
   assert.equal(lines[marked].label, "store")
+})
+
+test("a product is found by words from its name and its store in any order, not only as one phrase", async () => {
+  const stamp = `${process.hrtime.bigint()}`
+  const store = `${TAG}store ${stamp}`
+  const [wanted] = await sql<{ id: number }[]>`
+    INSERT INTO products (name, store, price)
+    VALUES (${`${TAG} 00306 Strap Flat Sneakers - Coffee 39 ${stamp}`}, ${store}, 1) RETURNING id`
+  const [other] = await sql<{ id: number }[]>`
+    INSERT INTO products (name, store, price)
+    VALUES (${`${TAG} 00101 Bucket Bag - Black ${stamp}`}, ${store}, 1) RETURNING id`
+  const [off] = await sql<{ id: number }[]>`
+    INSERT INTO products (name, store, price, is_active)
+    VALUES (${`${TAG} 00306 Strap Flat Sneakers - Coffee 40 ${stamp}`}, ${store}, 1, false) RETURNING id`
+  const ids = async (q: string) => (await searchProductsToMark(q)).products.map((p) => p.id)
+
+  // The store, as the photo screen starts the search, then the code typed after it.
+  assert.deepEqual(await ids(`${store} 00306`), [wanted.id])
+  // Words of the name without the dash between them.
+  assert.deepEqual(await ids(`strap sneakers coffee ${stamp}`), [wanted.id])
+  // The store alone lists what it sells, and never a product that is switched off.
+  const all = await ids(store)
+  assert.ok(all.includes(wanted.id) && all.includes(other.id))
+  assert.ok(!all.includes(off.id))
+  assert.deepEqual(await ids(`${store} nosuchword`), [])
+})
+
+test("a search says when there is more than it lists", async () => {
+  const stamp = `${process.hrtime.bigint()}`
+  for (let i = 0; i < 3; i++) {
+    await sql`INSERT INTO products (name, store, price) VALUES (${`${TAG} many ${stamp} ${i}`}, 'MUJI', 1)`
+  }
+  const short = await searchProductsToMark(`many ${stamp}`, { limit: 2 })
+  assert.equal(short.products.length, 2)
+  assert.equal(short.more, true)
+  const whole = await searchProductsToMark(`many ${stamp}`, { limit: 3 })
+  assert.equal(whole.products.length, 3)
+  assert.equal(whole.more, false)
+  assert.deepEqual(await searchProductsToMark("x"), { products: [], more: false })
 })

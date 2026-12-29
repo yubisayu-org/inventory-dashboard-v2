@@ -492,3 +492,35 @@ test("the family's unmarked colours are suggested", async () => {
   ])
   assert.deepEqual(await familySuggestions((await makePhoto()).id), [])
 })
+
+test("a photo's search lists first what is ordered and not on a photo yet", async () => {
+  const { searchProductsToMark } = await import("./product-photos")
+  const stamp = `${process.hrtime.bigint()}`
+  const store = `${TAG}search ${stamp}`
+  const make = async (name: string) => {
+    const [p] = await sql<{ id: number }[]>`
+      INSERT INTO products (name, store, price) VALUES (${`${TAG} ${name} ${stamp}`}, ${store}, 1) RETURNING id`
+    return p.id
+  }
+  // By name: A, B, C, D, E. Only D and E are ordered on this trip and on no photo.
+  const a = await make("A nobody ordered")
+  const b = await make("B ordered and already on a photo")
+  const c = await make("C ordered on another trip")
+  const d = await make("D ordered")
+  const e = await make("E ordered and all bought")
+  const f = await make("F ordered")
+  await order(b, 2); await order(c, 2, OTHER_EVENT); await order(d, 2); await order(e, 2); await order(f, 1)
+  await sql`UPDATE orders SET unit_buy = unit WHERE product_id = ${e}`
+  const photo = await createPhoto({
+    store, label: "chat", imagePath: `${TAG}/s.jpg`, thumbPath: `${TAG}/s-t.jpg`, width: 10, height: 10, createdBy: TAG,
+  })
+  await setMark({ photoId: photo.id, productId: b, x: 0.5, y: 0.5 })
+
+  const forTrip = await searchProductsToMark(store, { event: EVENT })
+  assert.deepEqual(forTrip.products.map((p) => p.id), [d, f, a, b, c, e])
+  assert.deepEqual(forTrip.products.map((p) => p.toMark), [true, true, false, false, false, false])
+
+  // With no trip chosen, an order on any trip counts.
+  const anyTrip = await searchProductsToMark(store)
+  assert.deepEqual(anyTrip.products.map((p) => p.id), [c, d, f, a, b, e])
+})

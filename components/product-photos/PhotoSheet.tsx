@@ -511,18 +511,13 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                   {searching && (
                     // The picker is sized for a mouse; here it is used with a thumb.
                     <div
-                      // The search matches its words as one phrase, so a name typed after the
-                      // store would find nothing. Selected, the store gives way to what she types.
-                      onFocus={(e) => {
-                        const field = e.target
-                        if (!(field instanceof HTMLInputElement) || field.value !== photo.store) return
-                        // After the tap that focused it, which would put the cursor back.
-                        setTimeout(() => field.select())
-                      }}
                       className="[&_button]:min-h-11 md:[&_button]:min-h-0 [&_input]:min-h-11 md:[&_input]:min-h-0 [&_input]:text-base md:[&_input]:text-sm"
                     >
                       <ProductSearchPicker
-                        initialQuery={photo.store}
+                        // The store with a space after it: what she types next narrows that
+                        // store down, since each word is looked for on its own.
+                        initialQuery={`${photo.store} `}
+                        searchUrl={`/api/product-photos/products?event=${encodeURIComponent(event)}`}
                         alreadyAddedIds={new Set(marks.map((m) => m.productId))}
                         onPick={async ({ id }) => {
                           setError(null)
