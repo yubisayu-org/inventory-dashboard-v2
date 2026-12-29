@@ -130,9 +130,10 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
         if (!live) return
         const { hasPlace, busy, forming, choose } = now.current
         // She tapped a place while it was loading, so it goes there; unless she has chosen
-        // another product for that place meanwhile, which this one must not push aside.
+        // another product for that place meanwhile, even one still loading, which this one
+        // must not push aside.
         if (hasPlace) {
-          if (!busy && !forming) choose(product)
+          if (!busy && !forming && turn.current === 0) choose(product)
           return
         }
         setArmed((current) => current ?? product)
