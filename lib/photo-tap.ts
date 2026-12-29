@@ -14,9 +14,26 @@ export function tapToPoint(clientX: number, clientY: number, box: Box): Point {
 }
 
 /**
- * The spot nearest to a tap, or null when none is within `reach`. The distance is in screen
- * pixels, because it stands for a fingertip, which does not grow with the photo.
+ * The spots within `reach` of a tap, nearest first. The distance is in screen pixels,
+ * because it stands for a fingertip, which does not grow with the photo.
  */
+export function spotsWithin<T extends Point>(
+  clientX: number,
+  clientY: number,
+  box: Box,
+  spots: T[],
+  reach: number,
+): T[] {
+  const distance = (spot: T) =>
+    Math.hypot(box.left + spot.x * box.width - clientX, box.top + spot.y * box.height - clientY)
+  return spots
+    .map((spot) => ({ spot, far: distance(spot) }))
+    .filter(({ far }) => far <= reach)
+    .sort((a, b) => a.far - b.far)
+    .map(({ spot }) => spot)
+}
+
+/** The spot nearest to a tap, or null when none is within `reach`. */
 export function nearestSpot<T extends Point>(
   clientX: number,
   clientY: number,
@@ -24,19 +41,7 @@ export function nearestSpot<T extends Point>(
   spots: T[],
   reach: number,
 ): T | null {
-  let nearest: T | null = null
-  let best = reach
-  for (const spot of spots) {
-    const distance = Math.hypot(
-      box.left + spot.x * box.width - clientX,
-      box.top + spot.y * box.height - clientY,
-    )
-    if (distance <= best) {
-      nearest = spot
-      best = distance
-    }
-  }
-  return nearest
+  return spotsWithin(clientX, clientY, box, spots, reach)[0] ?? null
 }
 
 /**

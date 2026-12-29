@@ -7,7 +7,7 @@ import OrderControls from "@/components/product-photos/OrderControls"
 import SpotBadge from "@/components/product-photos/SpotBadge"
 import { useModalDismiss } from "@/hooks/useModalDismiss"
 import { guessTag, spotsOf, type BoardMark, type BoardPhoto } from "@/lib/chat-order-math"
-import { nearestSpot, sharedSpot, tapToPoint } from "@/lib/photo-tap"
+import { nearestSpot, sharedSpot, spotsWithin, tapToPoint } from "@/lib/photo-tap"
 
 /** How near a dot a tap must land to mean that dot, in screen pixels: about a fingertip. */
 const JOIN_REACH = 28
@@ -84,11 +84,15 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
   // What she made of the armed product's size, or null while it is still the guess.
   const [typedSize, setTypedSize] = useState<string | null>(null)
   const [joining, setJoining] = useState<Joining | null>(null)
-  // A place she tapped with no product chosen yet, and the spot of the marks it landed on.
-  const [pin, setPin] = useState<{ tapped: Point; spot: Point | null } | null>(null)
-  // A product about to go on a place alone, with a guessed size she has not seen yet.
+  // A place she tapped with no product chosen yet, and the spots of marks her fingertip
+  // covered, nearest first. It stays until the product for it is saved, or she cancels: a
+  // product chosen for it can still be changed for another. Never set while one is armed.
+  const [pin, setPin] = useState<{ tapped: Point; near: Point[] } | null>(null)
+  // A product about to go on the place alone, with a guessed size she has not seen yet.
   const [sizing, setSizing] = useState<{ product: Product; point: Point; tag: string } | null>(null)
   const pickerRef = useRef<HTMLDivElement>(null)
+  // What a product fetched after a pick must go by: she may have moved on meanwhile.
+  const now = useRef({ open: true, busy: false, hasPlace: false, armed: false, choose: (_: Product) => {} })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const imageRef = useRef<HTMLImageElement>(null)
@@ -120,7 +124,8 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
     if (placingProductId === null) return
     let live = true
     fetchProduct(placingProductId)
-      .then((product) => { if (live) setArmed((current) => current ?? product) })
+      // On the place she tapped while it was loading, if she did; never over another product.
+      .then((product) => { if (live && !now.current.armed) now.current.choose(product) })
       .catch((err) => { if (live) setError(messageOf(err)) })
     return () => { live = false }
   }, [placingProductId])
@@ -133,6 +138,8 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
   // trip, keep a plain dot.
   const badges = event ? spotsOf(marks.map((m) => ({ x: m.x, y: m.y, tag: m.tag, count: m.toOrder }))) : []
   const isAt = (a: Point, b: Point) => a.x === b.x && a.y === b.y
+  // Where the ring is drawn: the spot a tag form is about, else the place she tapped.
+  const pending: Point | null = joining?.point ?? sizing?.point ?? pin?.near[0] ?? pin?.tapped ?? null
 
   function close() {
     // On an iPhone tapping a button leaves the cursor where it was, and a tag is saved when
@@ -150,7 +157,7 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
   }
 
   // Escape steps back out of placing before it closes the sheet.
-  useModalDismiss(() => { if (armed || pin || sizing) disarm(); else close() })
+  useModalDismiss(() => { if (armed || pin || joining || sizing) disarm(); else close() })
 
   // The list of products sits below the photo on a phone, and the next tap belongs on it.
   useEffect(() => {
@@ -161,6 +168,8 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
     setArmed(product)
     setTypedSize(null)
     setJoining(null)
+    setPin(null)
+    setSizing(null)
     setSearching(false)
     setError(null)
     // The list sits below the photo on a phone, and the next tap belongs on the photo.
@@ -169,8 +178,29 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
 
   /** She chose a product: onto the place she tapped, if she tapped first; else the next tap places it. */
   function choose(product: Product) {
-    if (pin) settle(product, pin.tapped, pin.spot, null)
+    if (pin) settle(product, pin.tapped, pin.near, null)
     else arm(product)
+  }
+
+  useEffect(() => {
+    now.current = { open: true, busy, hasPlace: pin !== null, armed: armed !== null, choose }
+    return () => { now.current.open = false }
+  })
+
+  /** A product picked from the search, which is fetched first: by then she may have moved on. */
+  async function pick(id: number) {
+    if (now.current.busy) return
+    setError(null)
+    const hadPlace = now.current.hasPlace
+    try {
+      const product = await fetchProduct(id)
+      // Nothing is saved after the sheet closed, during another save, or on a place she
+      // cancelled while it was loading.
+      if (!now.current.open || now.current.busy || (hadPlace && !now.current.hasPlace)) return
+      now.current.choose(product)
+    } catch (err) {
+      if (now.current.open) setError(messageOf(err))
+    }
   }
 
   async function changed() {
@@ -216,28 +246,34 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
 
     if (!armed) {
       // The place first: the product for it is chosen next. A second tap moves the place.
-      const spot = nearestSpot(e.clientX, e.clientY, box, marks, JOIN_REACH)
+      const near = spotsWithin(e.clientX, e.clientY, box, marks, JOIN_REACH).map(({ x, y }) => ({ x, y }))
       setError(null)
-      setPin({ tapped: point, spot: spot ? { x: spot.x, y: spot.y } : null })
+      setPin({ tapped: point, near })
       setSearching(true)
       return
     }
 
     const others = marks.filter((m) => m.productId !== armed.id)
-    settle(armed, point, nearestSpot(e.clientX, e.clientY, box, others, JOIN_REACH), size)
+    const spot = nearestSpot(e.clientX, e.clientY, box, others, JOIN_REACH)
+    settle(armed, point, spot ? [spot] : [], size)
   }
 
   /**
-   * Puts a product on a place: beside the products already on that spot, or alone.
-   * `shownSize` is the size she saw in the banner before tapping, or null when the place came
-   * first and she has seen none yet.
+   * Puts a product on a place: beside the products already on a spot her fingertip covered
+   * (`near`, nearest first), or alone. `shownSize` is the size she saw in the banner before
+   * tapping, or null when the place came first and she has seen none yet. A place that came
+   * first stays pending until the save went through, so a refused save can be tried again.
    */
-  function settle(product: Product, tapped: Point, spot: Point | null, shownSize: string | null) {
+  function settle(product: Product, tapped: Point, near: Point[], shownSize: string | null) {
     const own = marks.find((m) => m.productId === product.id)
     const guess = guessTag(product.name, product.variantLabel)
-    const shared = sharedSpot(product.id, spot, marks)
+    // The nearest spot another product is on: a spot that holds only this product's own
+    // mark is no one to share with.
+    const shared = near.map((spot) => sharedSpot(product.id, spot, marks)).find((spot) => spot !== null) ?? null
     setError(null)
-    setPin(null)
+    // A choice made for the place before this one gives way to it.
+    setJoining(null)
+    setSizing(null)
 
     if (shared) {
       // Marks that already share a spot all have tags, so at most one here is without.
@@ -474,13 +510,10 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                       image !== "ready" ? "" : armed || pin ? "cursor-crosshair ring-2 ring-brand" : "cursor-crosshair"
                     }`}
                   />
-                  {(pin || sizing) && (
+                  {pending && (
                     // The place waiting for its product: hollow, so it is not taken for a mark.
                     <span
-                      style={{
-                        left: `${(pin ? (pin.spot ?? pin.tapped) : sizing!.point).x * 100}%`,
-                        top: `${(pin ? (pin.spot ?? pin.tapped) : sizing!.point).y * 100}%`,
-                      }}
+                      style={{ left: `${pending.x * 100}%`, top: `${pending.y * 100}%` }}
                       className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 w-6 h-6 rounded-full border-[3px] border-brand bg-white/80 shadow"
                     />
                   )}
@@ -593,7 +626,9 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                     // The picker is sized for a mouse; here it is used with a thumb.
                     <div
                       ref={pickerRef}
-                      className="[&_button]:min-h-11 md:[&_button]:min-h-0 [&_input]:min-h-11 md:[&_input]:min-h-0 [&_input]:text-base md:[&_input]:text-sm"
+                      // Tall from the start on a phone: scrolled into view while it is still
+                      // only its box, the products found a moment later would be out of sight.
+                      className="min-h-80 md:min-h-0 [&_button]:min-h-11 md:[&_button]:min-h-0 [&_input]:min-h-11 md:[&_input]:min-h-0 [&_input]:text-base md:[&_input]:text-sm"
                     >
                       <ProductSearchPicker
                         // The store with a space after it: what she types next narrows that
@@ -601,14 +636,7 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                         initialQuery={`${photo.store} `}
                         searchUrl={`/api/product-photos/products?event=${encodeURIComponent(event)}`}
                         alreadyAddedIds={new Set(marks.map((m) => m.productId))}
-                        onPick={async ({ id }) => {
-                          setError(null)
-                          try {
-                            choose(await fetchProduct(id))
-                          } catch (err) {
-                            setError(messageOf(err))
-                          }
-                        }}
+                        onPick={({ id }) => pick(id)}
                       />
                     </div>
                   )}

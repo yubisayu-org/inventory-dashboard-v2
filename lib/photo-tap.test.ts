@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { nearestSpot, sharedSpot, tapToPoint } from "./photo-tap"
+import { nearestSpot, sharedSpot, spotsWithin, tapToPoint } from "./photo-tap"
 
 const box = { left: 100, top: 50, width: 400, height: 200 }
 
@@ -47,4 +47,11 @@ test("a product shares a spot only when another product is already on it", () =>
   assert.deepEqual(sharedSpot(2, { x: 0.6, y: 0.6 }, marks), { x: 0.6, y: 0.6 })
   // No spot was near the tap.
   assert.equal(sharedSpot(9, null, marks), null)
+})
+
+test("the spots a fingertip covers are listed nearest first, and the far ones left out", () => {
+  // The box is 400 wide and 200 high from (100, 50): these sit 4, 12 and 80 pixels right of the tap.
+  const near = { x: 0.26, y: 0.5 }, nearer = { x: 0.51, y: 0.5 }, mid = { x: 0.53, y: 0.5 }, far = { x: 0.7, y: 0.5 }
+  assert.deepEqual(spotsWithin(300, 150, box, [far, mid, nearer, near], 28), [nearer, mid])
+  assert.deepEqual(spotsWithin(300, 150, box, [far], 28), [])
 })
