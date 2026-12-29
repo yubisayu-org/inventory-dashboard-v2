@@ -11,6 +11,7 @@ export default function ProductSearchPicker({
   onPick,
   initialQuery = "",
   searchUrl = DEFAULT_SEARCH_URL,
+  stacked = false,
 }: {
   alreadyAddedIds: Set<number>
   onPick: (product: Product) => Promise<void> | void
@@ -21,6 +22,8 @@ export default function ProductSearchPicker({
    * flag a product `toMark` and say there is `more` than it lists; the default one does neither.
    */
   searchUrl?: string
+  /** For a narrow column: the name on a line of its own, the store and price under it, and a taller list. */
+  stacked?: boolean
 }) {
   const [query, setQuery] = useState(initialQuery)
   const [results, setResults] = useState<Product[]>([])
@@ -77,7 +80,7 @@ export default function ProductSearchPicker({
         className="border border-cream-border rounded-lg px-3 py-2 text-sm"
       />
       {loading && <p className="text-xs text-faint">Searching…</p>}
-      <div className="flex flex-col gap-1 max-h-64 overflow-y-auto">
+      <div className={`flex flex-col gap-1 overflow-y-auto ${stacked ? "max-h-96" : "max-h-64"}`}>
         {results.map((p) => {
           const already = alreadyAddedIds.has(p.id)
           const picking = pickingId === p.id
@@ -87,14 +90,22 @@ export default function ProductSearchPicker({
               type="button"
               disabled={already || pickingId !== null}
               onClick={() => handlePick(p)}
-              className={`flex items-center gap-2 text-left px-2 py-1.5 rounded-lg text-xs border ${
+              // Never squeezed: in a list taller than its box a row keeps its own height, and the list scrolls.
+              className={`shrink-0 flex items-center gap-2 text-left px-2 py-1.5 rounded-lg text-xs border ${
                 already || pickingId !== null ? "border-cream-border bg-cream-border/40 text-faint cursor-not-allowed" : "border-cream-border hover:border-brand hover:text-brand"
               }`}
             >
-              <span className="flex-1">{p.name}</span>
+              {stacked ? (
+                <span className="flex-1 min-w-0">
+                  <span className="block text-sm break-words">{p.name}</span>
+                  <span className="block text-muted">{p.store} · Rp {p.price.toLocaleString("id-ID")}</span>
+                </span>
+              ) : (
+                <span className="flex-1">{p.name}</span>
+              )}
               {p.toMark && <span className="shrink-0 rounded bg-brand-light px-1.5 py-0.5 text-[10px] font-bold uppercase text-brand">to buy</span>}
-              <span className="text-muted">{p.store}</span>
-              <span className="text-muted">Rp {p.price.toLocaleString("id-ID")}</span>
+              {!stacked && <span className="text-muted">{p.store}</span>}
+              {!stacked && <span className="text-muted">Rp {p.price.toLocaleString("id-ID")}</span>}
               {already && <span className="text-[10px] font-bold uppercase">added</span>}
               {picking && <span className="text-[10px] font-bold uppercase">…</span>}
             </button>

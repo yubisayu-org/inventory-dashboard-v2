@@ -491,6 +491,12 @@ test("the family's unmarked colours are suggested", async () => {
     { id: green, name: `${bag.name} - Green`, variantLabel: "Green" },
   ])
   assert.deepEqual(await familySuggestions((await makePhoto()).id), [])
+
+  // Only those still to buy: the plain bag is ordered on this trip, Green by nobody.
+  const plainOnly = [{ id: bag.plain, name: bag.name, variantLabel: null }]
+  assert.deepEqual(await familySuggestions(bag.photoId, { event: EVENT, onlyToBuy: true }), plainOnly)
+  assert.deepEqual(await familySuggestions(bag.photoId, { onlyToBuy: true }), plainOnly)
+  assert.deepEqual(await familySuggestions(bag.photoId, { event: OTHER_EVENT, onlyToBuy: true }), [])
 })
 
 test("a photo's search lists first what is ordered and not on a photo yet", async () => {
@@ -523,4 +529,16 @@ test("a photo's search lists first what is ordered and not on a photo yet", asyn
   // With no trip chosen, an order on any trip counts.
   const anyTrip = await searchProductsToMark(store)
   assert.deepEqual(anyTrip.products.map((p) => p.id), [c, d, f, a, b, e])
+
+  // Only what is on the shopping list, so a store with hundreds of products stays a short list.
+  // A product switched off after it was ordered is still to buy, so it is still listed.
+  await sql`UPDATE products SET is_active = false WHERE id = ${f}`
+  const onlyTrip = await searchProductsToMark(store, { event: EVENT, onlyToMark: true })
+  assert.deepEqual(onlyTrip.products.map((p) => p.id), [d, f])
+  assert.equal(onlyTrip.more, false)
+  const onlyAny = await searchProductsToMark(store, { onlyToMark: true })
+  assert.deepEqual(onlyAny.products.map((p) => p.id), [c, d, f])
+  const cut = await searchProductsToMark(store, { onlyToMark: true, limit: 2 })
+  assert.deepEqual(cut.products.map((p) => p.id), [c, d])
+  assert.equal(cut.more, true)
 })
