@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import sharp from "sharp"
-import { prepareProductPhoto } from "./product-photo-image"
+import { looksLikePhoto, prepareProductPhoto } from "./product-photo-image"
 import { FIXTURES } from "./claims/fixtures"
 
 /** A plain JPEG of the given size: only the dimensions matter to these tests. */
@@ -65,4 +65,24 @@ test("the small copy is at most 480 on its longer side", async () => {
 
 test("something that is not an image is refused", async () => {
   await assert.rejects(prepareProductPhoto(Buffer.from("hello")))
+})
+
+test("a photo is known by its type, or by its name when the phone sent none", () => {
+  assert.equal(looksLikePhoto("image/jpeg", "a.jpg"), true)
+  assert.equal(looksLikePhoto("image/heic", "IMG_1.HEIC"), true)
+  assert.equal(looksLikePhoto("", "IMG_1.HEIC"), true)
+  assert.equal(looksLikePhoto("application/octet-stream", "IMG_1.heif"), true)
+  assert.equal(looksLikePhoto("application/octet-stream", "notes.pdf"), false)
+  assert.equal(looksLikePhoto("", "a.jpg"), false)
+  assert.equal(looksLikePhoto("application/pdf", "a.heic"), false)
+})
+
+test("a HEIC sent with no type is still a photo once it has crossed a request", async () => {
+  const form = new FormData()
+  form.append("file", new File([new Uint8Array([1, 2, 3])], "IMG_1.HEIC"))
+  const received = (await new Request("http://x", { method: "POST", body: form }).formData()).get("file")
+
+  assert.ok(received instanceof File)
+  // Whatever stands in for "no type" on the way, the file must not be turned away.
+  assert.equal(looksLikePhoto(received.type, received.name), true)
 })

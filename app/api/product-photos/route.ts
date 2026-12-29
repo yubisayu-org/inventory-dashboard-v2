@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { NextRequest, NextResponse } from "next/server"
 import { requireSession, requireOwner } from "@/lib/api"
 import { createPhoto, getBoard, getProduct, withActor } from "@/lib/db"
-import { prepareProductPhoto } from "@/lib/product-photo-image"
+import { looksLikePhoto, prepareProductPhoto } from "@/lib/product-photo-image"
 import { deletePostImage, uploadPostImage } from "@/lib/storage"
 import { badRequest, failed, isLabel, parseId, photoInfo } from "./http"
 
@@ -26,11 +26,6 @@ export async function GET(req: NextRequest) {
   }
 }
 
-/** An iPhone's HEIC can arrive with no type at all, so it is known by its name. */
-function isImage(file: File): boolean {
-  return file.type ? file.type.startsWith("image/") : /\.(heic|heif)$/i.test(file.name)
-}
-
 /** One photo per request, so that over a shop's connection only the one that failed is retried. */
 export async function POST(req: NextRequest) {
   const { session, error: authError } = await requireSession()
@@ -41,7 +36,7 @@ export async function POST(req: NextRequest) {
   const form = await req.formData().catch(() => null)
   const file = form?.get("file")
   if (!form || !(file instanceof File)) return badRequest("A photo is required")
-  if (!isImage(file)) return badRequest("That file is not a photo")
+  if (!looksLikePhoto(file.type, file.name)) return badRequest("That file is not a photo")
   if (file.size > MAX_UPLOAD_BYTES) return badRequest("That photo is over 25 MB")
 
   const label = form.get("label")

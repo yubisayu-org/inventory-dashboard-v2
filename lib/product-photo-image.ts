@@ -7,6 +7,16 @@ export const THUMB_EDGE = 480
 export const THUMB_QUALITY = 70
 
 /**
+ * Whether an upload is worth trying to read as a photo. An iPhone's HEIC can be sent with no
+ * type, which arrives at the server as application/octet-stream, so it is known by its name.
+ * Whatever is let through and is not really a photo, prepareProductPhoto refuses.
+ */
+export function looksLikePhoto(type: string, name: string): boolean {
+  if (type && type !== "application/octet-stream") return type.startsWith("image/")
+  return /\.(heic|heif)$/i.test(name)
+}
+
+/**
  * One JPEG of the photo, turned the way the phone says it was held and no longer
  * than `edge` on either side.
  *
