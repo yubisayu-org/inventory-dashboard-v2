@@ -1,0 +1,273 @@
+import sql from "../db-pool"
+import {
+  toOrder,
+  type BoardMark, type BoardPhoto, type BoardWarning, type OpenSent, type PhotoInfo,
+} from "../chat-order-math"
+import { withActor, type DBExecutor } from "./actor"
+import { tsToString } from "./helpers"
+import type { PhotoLabel } from "./product-photos"
+import { getShoppingList, markProductBought } from "./shopping-list"
+
+export class NothingToSendError extends Error {
+  constructor() {
+    super("There is nothing to order on this photo.")
+  }
+}
+
+export class AlreadyAnsweredError extends Error {
+  constructor() {
+    super("The seller's answer to this order is already saved.")
+  }
+}
+
+/** The message names the product and both numbers. */
+export class AnswerTooLargeError extends Error {}
+
+/**
+ * One Sent, undo or answer at a time, held until the transaction ends.
+ *
+ * Each of them reads what is with the seller and then writes on the strength of it. Without
+ * this, a second tap on Sent asks the seller for everything twice, and a second tap on Save
+ * buys the same pieces twice. It is one lock for all photos because a product can be moved
+ * from one photo to another while its order is open.
+ */
+const CHAT_ORDER_LOCK = 138_001
+
+async function lockChatOrders(db: DBExecutor): Promise<void> {
+  await db`SELECT pg_advisory_xact_lock(${CHAT_ORDER_LOCK})`
+}
+
+interface OpenLine {
+  chatOrderId: number
+  photoId: number
+  sentAt: Date
+  // Null on a sent order with no line left to answer.
+  productId: number | null
+  name: string
+  qtySent: number
+}
+
+async function openLines(event: string): Promise<OpenLine[]> {
+  return sql<OpenLine[]>`
+    SELECT co.id AS "chatOrderId", co.photo_id AS "photoId", co.sent_at AS "sentAt",
+           l.product_id AS "productId", p.name, l.qty_sent AS "qtySent"
+      FROM chat_orders co
+      LEFT JOIN chat_order_lines l ON l.chat_order_id = co.id AND l.qty_confirmed IS NULL
+      LEFT JOIN products p ON p.id = l.product_id
+     WHERE co.event = ${event} AND co.answered_at IS NULL
+     ORDER BY co.id, l.id`
+}
+
+async function pendingByProduct(event: string): Promise<Map<number, number>> {
+  // Asked for no event, getShoppingList answers for all of them.
+  if (!event) return new Map()
+  return new Map((await getShoppingList(event)).map((item) => [item.productId, item.totalUnits]))
+}
+
+/** `event` empty: no numbers (every pending is 0). */
+export async function getBoard(
+  event: string,
+  filter: { label?: PhotoLabel; photoId?: number } = {},
+): Promise<BoardPhoto[]> {
+  const label = filter.label ?? null
+  const photoId = filter.photoId ?? null
+  const [photos, markRows, unmarked] = await Promise.all([
+    sql<PhotoInfo[]>`
+      SELECT id, store, label, width, height FROM product_photos
+       WHERE (${label}::text IS NULL OR label = ${label})
+         AND (${photoId}::int IS NULL OR id = ${photoId})
+       ORDER BY id DESC`,
+    sql<(Omit<BoardMark, "v" | "pending" | "withSeller" | "toOrder"> & { photoId: number; changedAt: Date })[]>`
+      SELECT m.photo_id AS "photoId", m.product_id AS "productId", p.name,
+             p.variant_label AS "variantLabel", p.family_id AS "familyId",
+             m.point_x AS x, m.point_y AS y, m.tag, COALESCE(m.updated_at, m.created_at) AS "changedAt"
+        FROM product_photo_marks m
+        JOIN product_photos ph ON ph.id = m.photo_id
+        JOIN products p ON p.id = m.product_id
+       WHERE (${label}::text IS NULL OR ph.label = ${label})
+         AND (${photoId}::int IS NULL OR ph.id = ${photoId})
+       ORDER BY m.id`,
+    // Marked on no photo at all, not just none of these: a colour that has a picture of its
+    // own will be asked for there.
+    sql<{ id: number; name: string; familyId: number }[]>`
+      SELECT p.id, p.name, p.family_id AS "familyId" FROM products p
+       WHERE p.family_id IN (
+               SELECT fp.family_id FROM product_photo_marks m JOIN products fp ON fp.id = m.product_id)
+         AND NOT EXISTS (SELECT 1 FROM product_photo_marks m WHERE m.product_id = p.id)
+       ORDER BY p.id`,
+  ])
+
+  // What is with the seller is read before what is still to buy, never after. An answer saved
+  // between the two then counts as both waiting and bought, and the picture asks for too few
+  // for a moment; the other way round it would ask for pieces that were just bought.
+  const open = await openLines(event)
+  const pending = await pendingByProduct(event)
+
+  const sent = new Map<number, number>()
+  for (const { productId, qtySent } of open) {
+    if (productId !== null) sent.set(productId, (sent.get(productId) ?? 0) + qtySent)
+  }
+
+  return photos.map((photo) => {
+    const marks = markRows
+      .filter((m) => m.photoId === photo.id)
+      .map(({ photoId: _photoId, changedAt, ...mark }): BoardMark => {
+        const stillToBuy = pending.get(mark.productId) ?? 0
+        const withSeller = Math.min(sent.get(mark.productId) ?? 0, stillToBuy)
+        return {
+          ...mark,
+          v: String(changedAt.getTime()),
+          pending: stillToBuy,
+          withSeller,
+          toOrder: toOrder(stillToBuy, withSeller),
+        }
+      })
+
+    const families = new Set(marks.map((m) => m.familyId))
+    const warnings: BoardWarning[] = unmarked
+      .filter((p) => families.has(p.familyId) && (pending.get(p.id) ?? 0) > 0)
+      .map((p) => ({ productId: p.id, name: p.name, pending: pending.get(p.id) ?? 0 }))
+
+    const openSent = new Map<number, OpenSent>()
+    for (const line of open) {
+      if (line.photoId !== photo.id) continue
+      const order = openSent.get(line.chatOrderId)
+        ?? { id: line.chatOrderId, sentAt: tsToString(line.sentAt), lines: [] }
+      if (line.productId !== null) {
+        order.lines.push({ productId: line.productId, name: line.name, qtySent: line.qtySent })
+      }
+      openSent.set(order.id, order)
+    }
+
+    return {
+      photo: { ...photo },
+      marks,
+      warnings,
+      openSent: [...openSent.values()],
+      toOrderTotal: marks.reduce((sum, m) => sum + m.toOrder, 0),
+    }
+  })
+}
+
+/** Remembers what the picture asked for, so those pieces leave the next one. */
+export async function markSent(photoId: number, event: string, actor: string): Promise<{ id: number }> {
+  return withActor(actor, async (tx) => {
+    await lockChatOrders(tx)
+    const [board] = await getBoard(event, { photoId })
+    if (!board) throw new Error("Photo not found.")
+    const asked = board.marks.filter((m) => m.toOrder > 0)
+    if (asked.length === 0) throw new NothingToSendError()
+
+    const [order] = await tx<{ id: number }[]>`
+      INSERT INTO chat_orders (photo_id, event, created_by)
+      VALUES (${photoId}, ${event}, ${actor}) RETURNING id`
+    for (const mark of asked) {
+      await tx`
+        INSERT INTO chat_order_lines (chat_order_id, product_id, qty_sent)
+        VALUES (${order.id}, ${mark.productId}, ${mark.toOrder})`
+    }
+    return { id: order.id }
+  })
+}
+
+/** The sent order, refused once it is answered. */
+async function openOrder(chatOrderId: number, db: DBExecutor): Promise<{ event: string }> {
+  const [order] = await db<{ event: string; answered_at: Date | null }[]>`
+    SELECT event, answered_at FROM chat_orders WHERE id = ${chatOrderId}`
+  if (!order) throw new Error("This order was not found. It may have been undone.")
+  if (order.answered_at) throw new AlreadyAnsweredError()
+  return { event: order.event }
+}
+
+/** Forgets the order as if the picture was never sent. */
+export async function undoSent(chatOrderId: number, actor: string): Promise<void> {
+  await withActor(actor, async (tx) => {
+    await lockChatOrders(tx)
+    await openOrder(chatOrderId, tx)
+    // A confirmed line has been bought already, even when the rest of the answer failed.
+    const confirmed = await tx`
+      SELECT 1 FROM chat_order_lines
+       WHERE chat_order_id = ${chatOrderId} AND qty_confirmed IS NOT NULL LIMIT 1`
+    if (confirmed.length > 0) throw new AlreadyAnsweredError()
+    await tx`DELETE FROM chat_orders WHERE id = ${chatOrderId}`
+  })
+}
+
+/**
+ * Buys what the seller confirmed and closes the order; the rest goes back to being to buy.
+ *
+ * Buying commits one product at a time, so this cannot be undone as a whole. Every line is
+ * therefore checked before the first is bought, and each is recorded as soon as it is, so
+ * saving again after a failure carries on from the lines not yet recorded.
+ *
+ * `bought` covers the products bought by this call, not those an earlier one had recorded.
+ */
+export async function answerSent(
+  chatOrderId: number,
+  input: { confirmed: Record<number, number>; receipt: string },
+  actor: string,
+): Promise<{ bought: Record<number, number> }> {
+  const receipt = input.receipt.trim()
+
+  // This transaction holds the lock throughout and closes the order at the end. The lines are
+  // written outside it on purpose: they must survive if a later one fails.
+  return withActor(actor, async (tx) => {
+    await lockChatOrders(tx)
+    const { event } = await openOrder(chatOrderId, tx)
+    const lines = await tx<{ id: number; productId: number; name: string; qtySent: number }[]>`
+      SELECT l.id, l.product_id AS "productId", p.name, l.qty_sent AS "qtySent"
+        FROM chat_order_lines l
+        JOIN products p ON p.id = l.product_id
+       WHERE l.chat_order_id = ${chatOrderId} AND l.qty_confirmed IS NULL
+       ORDER BY l.id`
+    const pending = await pendingByProduct(event)
+
+    const answers = lines.map((line) => {
+      const quantity = input.confirmed[line.productId]
+      if (!Number.isInteger(quantity) || quantity < 0) {
+        throw new Error(`Fill in how many of ${line.name} the seller confirmed, as a whole number.`)
+      }
+      if (quantity > line.qtySent) {
+        throw new AnswerTooLargeError(
+          `${line.name}: ${quantity} confirmed, but only ${line.qtySent} were sent to the seller.`)
+      }
+      // Anything above this would be stored as excess stock instead of filling an order.
+      const stillToBuy = pending.get(line.productId) ?? 0
+      if (quantity > stillToBuy) {
+        throw new AnswerTooLargeError(
+          `${line.name}: ${quantity} confirmed, but only ${stillToBuy} are still to buy.`)
+      }
+      return { ...line, quantity }
+    })
+
+    const bought: Record<number, number> = {}
+    for (const { id, productId, name, quantity } of answers) {
+      if (quantity > 0) {
+        await markProductBought(
+          { event, productId, productName: name, quantityBought: quantity, receipt }, actor)
+      }
+      await withActor(actor, (line) => line`
+        UPDATE chat_order_lines SET qty_confirmed = ${quantity} WHERE id = ${id}`)
+      bought[productId] = quantity
+    }
+
+    await tx`
+      UPDATE chat_orders SET answered_at = NOW(), receipt = ${receipt} WHERE id = ${chatOrderId}`
+    return { bought }
+  })
+}
+
+/** Members of the families already marked on this photo that are on no photo yet. */
+export async function familySuggestions(
+  photoId: number,
+): Promise<{ id: number; name: string; variantLabel: string | null }[]> {
+  const rows = await sql<{ id: number; name: string; variantLabel: string | null }[]>`
+    SELECT p.id, p.name, p.variant_label AS "variantLabel" FROM products p
+     WHERE p.family_id IN (
+             SELECT fp.family_id FROM product_photo_marks m
+               JOIN products fp ON fp.id = m.product_id
+              WHERE m.photo_id = ${photoId})
+       AND NOT EXISTS (SELECT 1 FROM product_photo_marks m WHERE m.product_id = p.id)
+     ORDER BY p.id`
+  return rows.map((r) => ({ ...r }))
+}

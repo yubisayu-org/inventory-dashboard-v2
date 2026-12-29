@@ -1,0 +1,339 @@
+import { test, before, after } from "node:test"
+import assert from "node:assert/strict"
+import sql from "../db-pool"
+import type { BoardPhoto } from "../chat-order-math"
+import { createPhoto, setMark } from "./product-photos"
+import { markProductBought } from "./shopping-list"
+import {
+  answerSent, familySuggestions, getBoard, markSent, undoSent,
+  AlreadyAnsweredError, AnswerTooLargeError, NothingToSendError,
+} from "./chat-orders"
+
+const TAG = `chatordertest${process.hrtime.bigint()}`
+const EVENT = `${TAG}_EV`
+const CUSTOMER = `${TAG}_customer`
+let made = 0
+
+before(async () => {
+  await sql`
+    INSERT INTO events (name, warehouse_id)
+    SELECT ${EVENT}, id FROM warehouses ORDER BY id LIMIT 1`
+  await sql`INSERT INTO customers (instagram_id) VALUES (${CUSTOMER})`
+})
+
+after(async () => {
+  await sql`DELETE FROM product_photos WHERE created_by = ${TAG}`
+  await sql`DELETE FROM excess_purchase WHERE event = ${EVENT}`
+  await sql`DELETE FROM orders WHERE event = ${EVENT}`
+  await sql`DELETE FROM products WHERE name LIKE ${`${TAG}%`}`
+  await sql`DELETE FROM product_families WHERE name LIKE ${`${TAG}%`}`
+  await sql`DELETE FROM events WHERE name = ${EVENT}`
+  await sql`DELETE FROM customers WHERE instagram_id = ${CUSTOMER}`
+  await sql.end()
+})
+
+const makePhoto = () =>
+  createPhoto({
+    store: "MUJI", label: "chat", imagePath: `${TAG}/full.jpg`, thumbPath: `${TAG}/thumb.jpg`,
+    width: 1600, height: 1200, createdBy: TAG,
+  })
+
+async function order(productId: number, unit: number) {
+  await sql`
+    INSERT INTO orders (event, customer, product_id, unit_price, unit)
+    VALUES (${EVENT}, ${CUSTOMER}, ${productId}, 1000, ${unit})`
+}
+
+/**
+ * A bag of its own for each test: the plain one with 3 ordered, and Red 3, Black 2 and
+ * White 4, those three marked on one photo.
+ */
+async function makeBag() {
+  const name = `${TAG} bag ${made++}`
+  const [family] = await sql<{ id: number }[]>`
+    INSERT INTO product_families (name, store) VALUES (${name}, 'MUJI') RETURNING id`
+  const product = async (label: string | null, unit: number) => {
+    const [p] = await sql<{ id: number }[]>`
+      INSERT INTO products (name, store, price, family_id, variant_label)
+      VALUES (${label ? `${name} - ${label}` : name}, 'MUJI', 1000, ${family.id}, ${label})
+      RETURNING id`
+    if (unit > 0) await order(p.id, unit)
+    return p.id
+  }
+  const plain = await product(null, 3)
+  const red = await product("Red", 3)
+  const black = await product("Black", 2)
+  const white = await product("White", 4)
+  const photo = await makePhoto()
+  await setMark({ photoId: photo.id, productId: red, x: 0.2, y: 0.5 })
+  await setMark({ photoId: photo.id, productId: black, x: 0.5, y: 0.5 })
+  await setMark({ photoId: photo.id, productId: white, x: 0.8, y: 0.5 })
+  return { name, photoId: photo.id, plain, red, black, white, product }
+}
+type Bag = Awaited<ReturnType<typeof makeBag>>
+
+async function boardOf(photoId: number, event = EVENT): Promise<BoardPhoto> {
+  const board = await getBoard(event, { photoId })
+  assert.equal(board.length, 1)
+  return board[0]
+}
+
+/** One figure per colour, in the order Red, Black, White. */
+function perColour(bag: Bag, photo: BoardPhoto, field: "pending" | "withSeller" | "toOrder") {
+  return [bag.red, bag.black, bag.white].map((id) => photo.marks.find((m) => m.productId === id)?.[field])
+}
+
+async function boughtOf(productId: number) {
+  const [r] = await sql<{ bought: number; receipts: string[] }[]>`
+    SELECT COALESCE(SUM(unit_buy), 0)::int AS bought, ARRAY_AGG(receipt ORDER BY id) AS receipts
+      FROM orders WHERE event = ${EVENT} AND product_id = ${productId}`
+  return r
+}
+
+const bought = async (bag: Bag) =>
+  Promise.all([bag.red, bag.black, bag.white].map(async (id) => (await boughtOf(id)).bought))
+
+async function excessOf(bag: Bag) {
+  return sql`SELECT 1 FROM excess_purchase WHERE event = ${EVENT} AND items LIKE ${`${bag.name}%`}`
+}
+
+const answer = (bag: Bag, red: number, black: number, white: number, receipt = "") =>
+  ({ confirmed: { [bag.red]: red, [bag.black]: black, [bag.white]: white }, receipt })
+
+test("the numbers are the Shopping List's", async () => {
+  const bag = await makeBag()
+  const board = await getBoard(EVENT, { label: "chat" })
+  const photo = board.find((p) => p.photo.id === bag.photoId)
+  assert.ok(photo)
+  assert.deepEqual(perColour(bag, photo, "pending"), [3, 2, 4])
+  assert.deepEqual(perColour(bag, photo, "toOrder"), [3, 2, 4])
+  assert.equal(photo.toOrderTotal, 9)
+  assert.ok(!(await getBoard(EVENT, { label: "store" })).some((p) => p.photo.id === bag.photoId))
+})
+
+test("orders on a family member marked on no photo are a warning", async () => {
+  const bag = await makeBag()
+  // A colour nobody ordered is unmarked too, and is nothing to warn about.
+  await bag.product("Green", 0)
+  assert.deepEqual((await boardOf(bag.photoId)).warnings, [
+    { productId: bag.plain, name: bag.name, pending: 3 },
+  ])
+})
+
+test("a family spread over two photos warns on neither", async () => {
+  const bag = await makeBag()
+  const second = await makePhoto()
+  await setMark({ photoId: second.id, productId: bag.plain, x: 0.5, y: 0.5 })
+  assert.deepEqual((await boardOf(bag.photoId)).warnings, [])
+  assert.deepEqual((await boardOf(second.id)).warnings, [])
+})
+
+test("a photo with no marks is on the board, with nothing to order", async () => {
+  const { id } = await makePhoto()
+  const photo = await boardOf(id)
+  assert.deepEqual(
+    [photo.marks, photo.warnings, photo.openSent, photo.toOrderTotal],
+    [[], [], [], 0],
+  )
+})
+
+test("with no event there are no numbers", async () => {
+  const bag = await makeBag()
+  await markSent(bag.photoId, EVENT, "tester")
+  const photo = (await getBoard("")).find((p) => p.photo.id === bag.photoId)
+  assert.ok(photo)
+  assert.deepEqual(perColour(bag, photo, "pending"), [0, 0, 0])
+  assert.deepEqual(perColour(bag, photo, "toOrder"), [0, 0, 0])
+  assert.deepEqual(photo.warnings, [])
+  assert.deepEqual(photo.openSent, [])
+})
+
+test("sent pieces leave the picture", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester")
+  const photo = await boardOf(bag.photoId)
+  assert.deepEqual(perColour(bag, photo, "withSeller"), [3, 2, 4])
+  assert.deepEqual(perColour(bag, photo, "toOrder"), [0, 0, 0])
+  assert.equal(photo.toOrderTotal, 0)
+  assert.equal(photo.openSent.length, 1)
+  assert.equal(photo.openSent[0].id, id)
+  assert.deepEqual(photo.openSent[0].lines, [
+    { productId: bag.red, name: `${bag.name} - Red`, qtySent: 3 },
+    { productId: bag.black, name: `${bag.name} - Black`, qtySent: 2 },
+    { productId: bag.white, name: `${bag.name} - White`, qtySent: 4 },
+  ])
+})
+
+test("orders arriving after Sent show alone", async () => {
+  const bag = await makeBag()
+  await markSent(bag.photoId, EVENT, "tester")
+  await order(bag.red, 2)
+  assert.deepEqual(perColour(bag, await boardOf(bag.photoId), "toOrder"), [2, 0, 0])
+
+  const second = await markSent(bag.photoId, EVENT, "tester")
+  const lines = await sql`SELECT product_id, qty_sent FROM chat_order_lines WHERE chat_order_id = ${second.id}`
+  assert.deepEqual(lines.map((l) => ({ ...l })), [{ product_id: bag.red, qty_sent: 2 }])
+})
+
+test("Sent with nothing to order is refused", async () => {
+  const { id } = await makePhoto()
+  await assert.rejects(markSent(id, EVENT, "tester"), NothingToSendError)
+  assert.equal((await sql`SELECT 1 FROM chat_orders WHERE photo_id = ${id}`).length, 0)
+})
+
+test("Sent pressed twice at once asks the seller only once", async () => {
+  const bag = await makeBag()
+  const results = await Promise.allSettled([
+    markSent(bag.photoId, EVENT, "tester"),
+    markSent(bag.photoId, EVENT, "tester"),
+  ])
+  const refused = results.filter((r) => r.status === "rejected")
+  assert.equal(refused.length, 1)
+  assert.ok(refused[0].reason instanceof NothingToSendError)
+  assert.equal((await boardOf(bag.photoId)).openSent.length, 1)
+})
+
+test("the seller's short answer buys what was confirmed and returns the rest", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester")
+  const result = await answerSent(id, answer(bag, 2, 2, 2, "INV-1"), "tester")
+
+  assert.deepEqual(result.bought, { [bag.red]: 2, [bag.black]: 2, [bag.white]: 2 })
+  for (const productId of [bag.red, bag.black, bag.white]) {
+    assert.deepEqual({ ...(await boughtOf(productId)) }, { bought: 2, receipts: ["INV-1"] })
+  }
+  const photo = await boardOf(bag.photoId)
+  assert.deepEqual(perColour(bag, photo, "toOrder"), [1, 0, 2])
+  assert.deepEqual(photo.openSent, [])
+  const [saved] = await sql`SELECT answered_at, receipt FROM chat_orders WHERE id = ${id}`
+  assert.ok(saved.answered_at)
+  assert.equal(saved.receipt, "INV-1")
+})
+
+test("an answer above what is still to buy is refused and nothing is written", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester")
+  await markProductBought({
+    event: EVENT, productId: bag.red, productName: `${bag.name} - Red`, quantityBought: 1, receipt: "",
+  }, "tester")
+
+  await assert.rejects(answerSent(id, answer(bag, 3, 2, 4), "tester"), (err: unknown) => {
+    assert.ok(err instanceof AnswerTooLargeError)
+    assert.match(err.message, /- Red/)
+    assert.match(err.message, /\b3\b/)
+    assert.match(err.message, /\b2\b/)
+    return true
+  })
+  assert.deepEqual(await bought(bag), [1, 0, 0])
+  assert.equal((await excessOf(bag)).length, 0)
+  assert.equal((await boardOf(bag.photoId)).openSent[0].lines.length, 3)
+})
+
+test("an answer above what was sent is refused", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester")
+  // Ordered after the picture went out, so 5 are still to buy but only 3 were asked for.
+  await order(bag.red, 2)
+  // White is the bad line, last, so a check made while writing would already have bought the others.
+  await order(bag.white, 2)
+  await assert.rejects(answerSent(id, answer(bag, 3, 2, 5), "tester"), AnswerTooLargeError)
+  assert.deepEqual(await bought(bag), [0, 0, 0])
+})
+
+test("an answer missing a colour is refused", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester")
+  await assert.rejects(
+    answerSent(id, { confirmed: { [bag.red]: 3, [bag.black]: 2 }, receipt: "" }, "tester"),
+    /- White/,
+  )
+  await assert.rejects(answerSent(id, answer(bag, 3, 2, 1.5), "tester"), /- White/)
+  await assert.rejects(answerSent(id, answer(bag, 3, 2, -1), "tester"), /- White/)
+  assert.deepEqual(await bought(bag), [0, 0, 0])
+  assert.equal((await boardOf(bag.photoId)).openSent.length, 1)
+})
+
+test("a seller with none of a colour closes the wait and buys nothing of it", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester")
+  await answerSent(id, answer(bag, 0, 2, 4), "tester")
+  assert.deepEqual(await bought(bag), [0, 2, 4])
+  const photo = await boardOf(bag.photoId)
+  assert.deepEqual(perColour(bag, photo, "toOrder"), [3, 0, 0])
+  assert.deepEqual(photo.openSent, [])
+})
+
+test("an answer that stopped halfway is finished by saving it again, buying nothing twice", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester")
+  await order(bag.red, 5) // so buying Red a second time would not run out of pieces to buy
+  await markProductBought({
+    event: EVENT, productId: bag.red, productName: `${bag.name} - Red`, quantityBought: 2, receipt: "INV-1",
+  }, "tester")
+  await sql`
+    UPDATE chat_order_lines SET qty_confirmed = 2 WHERE chat_order_id = ${id} AND product_id = ${bag.red}`
+
+  const waiting = await boardOf(bag.photoId)
+  assert.deepEqual(waiting.openSent[0].lines.map((l) => l.productId), [bag.black, bag.white])
+  await assert.rejects(undoSent(id, "tester"), AlreadyAnsweredError)
+
+  await answerSent(id, answer(bag, 2, 2, 2, "INV-1"), "tester")
+  assert.deepEqual(await bought(bag), [2, 2, 2])
+  assert.deepEqual((await boardOf(bag.photoId)).openSent, [])
+})
+
+test("an answer saved twice at once buys only once", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester")
+  const results = await Promise.allSettled([
+    answerSent(id, answer(bag, 1, 1, 1), "tester"),
+    answerSent(id, answer(bag, 1, 1, 1), "tester"),
+  ])
+  const refused = results.filter((r) => r.status === "rejected")
+  assert.equal(refused.length, 1)
+  assert.ok(refused[0].reason instanceof AlreadyAnsweredError)
+  assert.deepEqual(await bought(bag), [1, 1, 1])
+})
+
+test("a product moved to another photo is still with the seller, and the answer still buys it", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester")
+  const second = await makePhoto()
+  await setMark({ photoId: second.id, productId: bag.red, x: 0.5, y: 0.5, move: true })
+
+  const [red] = (await boardOf(second.id)).marks
+  assert.deepEqual([red.pending, red.withSeller, red.toOrder], [3, 3, 0])
+  await assert.rejects(markSent(second.id, EVENT, "tester"), NothingToSendError)
+
+  await answerSent(id, answer(bag, 3, 2, 4), "tester")
+  assert.deepEqual(await bought(bag), [3, 2, 4])
+})
+
+test("Sent can be undone until it is answered", async () => {
+  const bag = await makeBag()
+  const first = await markSent(bag.photoId, EVENT, "tester")
+  await undoSent(first.id, "tester")
+  const photo = await boardOf(bag.photoId)
+  assert.deepEqual(perColour(bag, photo, "toOrder"), [3, 2, 4])
+  assert.deepEqual(photo.openSent, [])
+
+  const second = await markSent(bag.photoId, EVENT, "tester")
+  await answerSent(second.id, answer(bag, 1, 0, 0), "tester")
+  await assert.rejects(undoSent(second.id, "tester"), AlreadyAnsweredError)
+  await assert.rejects(answerSent(second.id, answer(bag, 1, 0, 0), "tester"), AlreadyAnsweredError)
+  assert.deepEqual(await bought(bag), [1, 0, 0])
+})
+
+test("the family's unmarked colours are suggested", async () => {
+  const bag = await makeBag()
+  const green = await bag.product("Green", 0)
+  const blue = await bag.product("Blue", 0)
+  const second = await makePhoto()
+  await setMark({ photoId: second.id, productId: blue, x: 0.5, y: 0.5 })
+
+  assert.deepEqual(await familySuggestions(bag.photoId), [
+    { id: bag.plain, name: bag.name, variantLabel: null },
+    { id: green, name: `${bag.name} - Green`, variantLabel: "Green" },
+  ])
+  assert.deepEqual(await familySuggestions((await makePhoto()).id), [])
+})
