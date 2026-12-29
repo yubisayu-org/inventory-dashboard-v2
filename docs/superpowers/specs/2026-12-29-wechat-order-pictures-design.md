@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-29
 **Branch:** `feat/wechat-order-pictures`, cut from `development`
-**Status:** approved by the owner on 2026-12-29; Part 1 is the first build
+**Status:** approved by the owner on 2026-12-29. Part 1 built on `feat/wechat-order-pictures`; migration 138 not yet applied to production
 
 ## Why
 
