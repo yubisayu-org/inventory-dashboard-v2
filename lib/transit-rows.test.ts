@@ -1,0 +1,100 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import type { ExcessTransitItem } from "./db"
+import {
+  stockDispatchRow, stockArrivalRow, mergeStockRows, stockSelKey, isStockKey, splitSelection,
+} from "./transit-rows"
+
+const x = (over: Partial<ExcessTransitItem>): ExcessTransitItem => ({
+  rowNumber: 7, event: "EV", items: "Labubu Pink", store: "Popmart", reason: "overbuy",
+  unitBuy: 2, unitDispatch: 2, unitArrive: 0, pending: 2, receipt: "",
+  dispatchReceipt: "CJI-0412", dispatchedAt: "2026-12-20",
+  ...over,
+})
+
+type Bare = { event: string; store: string; productName: string; stockRow?: number }
+const c = (event: string, store: string, productName: string): Bare => ({ event, store, productName })
+
+test("a stock line dressed for Dispatch carries its count and no orders", () => {
+  const r = stockDispatchRow(x({ unitBuy: 5, unitDispatch: 3, pending: 2 }))
+  assert.equal(r.productName, "Labubu Pink")
+  assert.equal(r.totalUnits, 2)
+  assert.equal(r.totalOriginal, 5)
+  assert.deepEqual(r.orders, [])
+  assert.deepEqual(r.orderIds, [])
+  assert.equal(r.stockRow, 7)
+})
+
+test("a stock line dressed for Receiving carries its box where the page reads boxes", () => {
+  const r = stockArrivalRow(x({ unitDispatch: 4, unitArrive: 1, pending: 3 }))
+  assert.equal(r.totalPending, 3)
+  assert.equal(r.totalBought, 4)
+  assert.equal(r.orders.length, 1)
+  assert.equal(r.orders[0].dispatchReceipt, "CJI-0412")
+  assert.equal(r.orders[0].dispatchedAt, "2026-12-20")
+  assert.equal(r.orders[0].pending, 3)
+})
+
+test("a stock line sits directly under the customer line for the same product", () => {
+  const out = mergeStockRows(
+    [c("EV", "Popmart", "Hirono"), c("EV", "Popmart", "Labubu Pink"), c("EV", "Popmart", "Molly")],
+    [{ ...c("EV", "Popmart", "Labubu Pink"), stockRow: 7 }],
+  )
+  assert.deepEqual(out.map((r) => r.productName), ["Hirono", "Labubu Pink", "Labubu Pink", "Molly"])
+  assert.equal(out[2].stockRow, 7)
+})
+
+test("a second stock line for the product follows the first", () => {
+  const out = mergeStockRows(
+    [c("EV", "Popmart", "Labubu Pink"), c("EV", "Popmart", "Molly")],
+    [{ ...c("EV", "Popmart", "Labubu Pink"), stockRow: 7 }, { ...c("EV", "Popmart", "Labubu Pink"), stockRow: 8 }],
+  )
+  assert.deepEqual(out.map((r) => r.stockRow), [undefined, 7, 8, undefined])
+})
+
+test("stock with no customer line sorts by name inside its store", () => {
+  const out = mergeStockRows(
+    [c("EV", "Popmart", "Hirono"), c("EV", "Popmart", "Molly")],
+    [c("EV", "Popmart", "Labubu Pink")],
+  )
+  assert.deepEqual(out.map((r) => r.productName), ["Hirono", "Labubu Pink", "Molly"])
+})
+
+test("stock whose name matches no product lands under its event's — store", () => {
+  const out = mergeStockRows(
+    [c("EV1", "Popmart", "Hirono"), c("EV2", "Miniso", "Pouch")],
+    [c("EV1", "", "Mystery Box")],
+  )
+  assert.deepEqual(out.map((r) => r.productName), ["Hirono", "Mystery Box", "Pouch"])
+})
+
+test("stock on a trip with no customer lines goes last", () => {
+  const out = mergeStockRows([c("EV1", "Popmart", "Hirono")], [c("EV9", "Popmart", "Labubu Pink")])
+  assert.deepEqual(out.map((r) => r.event), ["EV1", "EV9"])
+})
+
+test("the customer lines are not reordered or mutated by merging", () => {
+  const customers = [c("EV", "Popmart", "Molly"), c("EV", "Popmart", "Hirono")]
+  const out = mergeStockRows(customers, [c("EV", "Popmart", "Labubu Pink")])
+  assert.equal(customers.length, 2)
+  assert.deepEqual(out.filter((r) => r.productName !== "Labubu Pink").map((r) => r.productName), ["Molly", "Hirono"])
+})
+
+test("a stock key cannot be read as a customer key", () => {
+  assert.equal(stockSelKey(12), "stock#12")
+  assert.equal(stockSelKey(12, "CJI-0412"), "stock#12|CJI-0412")
+  assert.ok(isStockKey(stockSelKey(12)))
+  assert.ok(!isStockKey("POCN202603|12"))
+})
+
+test("a selection splits so no stock line reaches a customer save", () => {
+  const stock = stockDispatchRow(x({}))
+  const cust = { event: "EV", productName: "Labubu Pink" }
+  const out = splitSelection<{ event: string; productName: string }>([cust, stock])
+  assert.deepEqual(out.customer, [cust])
+  assert.deepEqual(out.stock.map((s) => s.rowNumber), [7])
+})
+
+test("only stock ticked leaves nothing for a customer-only action", () => {
+  assert.equal(splitSelection([stockDispatchRow(x({}))]).customer.length, 0)
+})
