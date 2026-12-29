@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import Button from "@/components/Button"
 import ProductSearchPicker from "@/components/ProductSearchPicker"
+import OrderControls from "@/components/product-photos/OrderControls"
 import { useModalDismiss } from "@/hooks/useModalDismiss"
 import { guessTag, type BoardMark, type BoardPhoto } from "@/lib/chat-order-math"
 import { nearestSpot, tapToPoint } from "@/lib/photo-tap"
@@ -335,7 +336,7 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
         )}
 
         <div className="flex-1 min-h-0 overflow-y-auto px-5 pt-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
-          {!photo ? (
+          {!board || !photo ? (
             !error && <p className="text-sm text-faint">Loading…</p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-start">
@@ -383,9 +384,9 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                   </div>
                 )}
 
-                {/* ── Order controls: start ── what to send the seller and her answer go here. */}
-                <section aria-label="Order" className="empty:hidden" />
-                {/* ── Order controls: end ── */}
+                <section aria-label="Order" className="empty:hidden">
+                  <OrderControls board={board} event={event} onChanged={() => void changed()} />
+                </section>
               </div>
 
               <div className="flex flex-col gap-4 min-w-0">

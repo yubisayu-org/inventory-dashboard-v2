@@ -245,13 +245,18 @@ function CustomerBadge({ orders }: { orders: CustomerBadgeOrder[] }) {
 
 // ─── Main component ─────────────────────────────────────────────────────────
 
-export default function ShoppingListClient() {
+/** The event filter is the list's own unless both props are given, when the parent holds it. */
+export default function ShoppingListClient({ selectedEvent: givenEvent, onSelectedEventChange }: {
+  selectedEvent?: string
+  onSelectedEventChange?: (event: string) => void
+} = {}) {
   const options = useSheetOptions()
   const [items, setItems] = useState<ShoppingListItem[]>([])
   const [excessByItem, setExcessByItem] = useState<Record<string, number>>({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
-  const [selectedEvent, setSelectedEvent] = useState("")
+  const [ownEvent, setOwnEvent] = useState("")
+  const selectedEvent = givenEvent ?? ownEvent
   const [search, setSearch] = useState("")
   const [buyingItem, setBuyingItem] = useState<ShoppingListItem | null>(null)
   const [applyingExcessItem, setApplyingExcessItem] = useState<ShoppingListItem | null>(null)
@@ -405,7 +410,7 @@ export default function ShoppingListClient() {
         <div className="w-40 shrink-0 sm:w-[12rem]">
           <EventSelect
             value={selectedEvent}
-            onChange={(v) => { setSelectedEvent(v); clearSelection() }}
+            onChange={(v) => { setOwnEvent(v); onSelectedEventChange?.(v); clearSelection() }}
             events={options?.events ?? []}
             placeholder="All Events"
             clearable
