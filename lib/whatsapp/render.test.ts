@@ -1,5 +1,6 @@
 import { test, before, after } from "node:test"
 import assert from "node:assert/strict"
+import { readFile, writeFile } from "node:fs/promises"
 import sharp from "sharp"
 import sql from "../db-pool"
 import { FIXTURES } from "../claims/fixtures"
@@ -73,6 +74,27 @@ test("a post with no claims still renders, rather than failing", async () => {
   const image = await renderShoppingList(postId)
   const meta = await sharp(image).metadata()
   assert.equal(meta.width, SHOPPING_LIST_WIDTH)
+})
+
+// Recorded from the code as it stood before the order picture came to share its last step, so
+// that sharing it cannot quietly change what the rekap looks like. Compared as pixels with a
+// little slack rather than as bytes, because a JPEG encoder may differ between machines.
+const GOLDEN = "lib/claims/__fixtures__/rekap-golden.jpg"
+
+test("the rekap picture is what it has always been", async () => {
+  const { postId } = await populatedPost()
+  const image = await renderShoppingList(postId)
+  if (process.env.RECORD_GOLDEN === "1") return writeFile(GOLDEN, image)
+
+  const decode = (jpeg: Buffer) => sharp(jpeg).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+  const [now, then] = await Promise.all([decode(image), decode(await readFile(GOLDEN))])
+  assert.deepEqual(
+    [now.info.width, now.info.height, now.info.channels],
+    [then.info.width, then.info.height, then.info.channels],
+  )
+  const total = now.data.reduce((sum, value, i) => sum + Math.abs(value - then.data[i]), 0)
+  const mean = total / now.data.length
+  assert.ok(mean < 1.0, `mean difference per channel is ${mean}`)
 })
 
 test("an unknown post is an error, not an empty image", async () => {
