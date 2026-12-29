@@ -11,6 +11,9 @@ import PurchaseModal from "./PurchaseModal"
 import EventSelect from "@/components/EventSelect"
 import SearchInput from "@/components/SearchInput"
 import SelectionActionBar from "@/components/SelectionActionBar"
+import AddPhotosSheet from "@/components/product-photos/AddPhotosSheet"
+import PhotoSheet from "@/components/product-photos/PhotoSheet"
+import { LinePicture, PhotosToMark, useStoreOrderPhotos } from "@/components/product-photos/StoreOrderPhotos"
 
 const INPUT_CLASS =
   "border border-cream-border rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-brand/30 focus:border-brand transition-colors"
@@ -272,6 +275,10 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [oosConfirmOpen, setOosConfirmOpen] = useState(false)
+  const { marks, withSeller, toMark, reloadMarks, reloadBoard } = useStoreOrderPhotos(selectedEvent)
+  const [addingPhotos, setAddingPhotos] = useState(false)
+  const [listingToMark, setListingToMark] = useState(false)
+  const [openPhoto, setOpenPhoto] = useState<{ id: number; event: string } | null>(null)
 
   const fetchItems = useCallback((event?: string, silent = false) => {
     if (!silent) setLoading(true)
@@ -304,6 +311,32 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
   // Silent so the open modal isn't unmounted by the TableSkeleton fallback.
   function handleBoughtSuccess() {
     fetchItems(selectedEvent || undefined, true)
+    // No more can be with a seller than is still to buy, so that figure may have gone down.
+    if (withSeller.size > 0) void reloadBoard()
+  }
+
+  // Whether something was saved in the photo sheet that the list has not been loaded since.
+  const photoChanged = useRef(false)
+
+  /** The list too when something was saved, since a seller's answer marks pieces as bought. */
+  function refreshAfterPhoto() {
+    void reloadMarks()
+    void reloadBoard()
+    if (!photoChanged.current) return
+    photoChanged.current = false
+    fetchItems(selectedEvent || undefined, true)
+  }
+
+  // The sheet can report a change just after it closed, when she may be on another trip
+  // already. Through this it always reaches the refresh for the trip that is showing.
+  const afterPhoto = useRef({ isOpen: false, refresh: refreshAfterPhoto })
+  useEffect(() => { afterPhoto.current = { isOpen: openPhoto !== null, refresh: refreshAfterPhoto } })
+
+  // While the sheet is open the list waits: a refresh that failed would replace the page,
+  // and the sheet with it.
+  function handlePhotoChanged() {
+    photoChanged.current = true
+    if (!afterPhoto.current.isOpen) afterPhoto.current.refresh()
   }
 
   // Resolve selected keys back to live items (off `items`, not `filteredItems`,
@@ -442,7 +475,31 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
           </svg>
           Add Bulk Purchase
         </button>
+        {/* A row of its own on a phone, where it would squeeze the search box to nothing. */}
+        <div className="flex items-center gap-3 basis-full sm:basis-auto">
+          <button
+            type="button"
+            onClick={() => setAddingPhotos(true)}
+            className="inline-flex items-center shrink-0 h-11 md:h-[38px] px-4 text-sm rounded-lg border border-cream-border bg-white text-muted-strong hover:border-brand hover:text-brand transition-colors"
+          >
+            Add photos
+          </button>
+          {toMark.length > 0 && (
+            <button
+              type="button"
+              aria-expanded={listingToMark}
+              onClick={() => setListingToMark((open) => !open)}
+              className="min-h-11 md:min-h-0 text-sm text-brand hover:underline"
+            >
+              {toMark.length} photo{toMark.length === 1 ? "" : "s"} to mark
+            </button>
+          )}
+        </div>
       </div>
+
+      {listingToMark && toMark.length > 0 && (
+        <PhotosToMark photos={toMark} onOpen={(id) => setOpenPhoto({ id, event: selectedEvent })} />
+      )}
 
       {/* Mobile add FAB */}
       <button
@@ -543,6 +600,14 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
                           aria-label={`Select ${row.item.productName}`}
                         />
                       )}
+                      {marks[row.item.productId] && (
+                        <LinePicture
+                          productId={row.item.productId}
+                          name={row.item.productName}
+                          mark={marks[row.item.productId]}
+                          onOpen={() => setOpenPhoto({ id: marks[row.item.productId].photoId, event: row.item.event })}
+                        />
+                      )}
                       <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap">
                         <span className="text-foreground">{row.item.productName}</span>
                         <span className="flex items-center gap-1.5 text-xs text-faint tabular-nums">
@@ -556,6 +621,9 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
                           {" · "}Rp {fmt(row.item.price)}
                           {row.item.valas > 0 && ` · ${row.item.currency} ${fmt(row.item.valas)}`}
                         </span>
+                        {withSeller.has(row.item.productId) && (
+                          <span className="text-xs text-faint font-normal tabular-nums">{withSeller.get(row.item.productId)} with seller</span>
+                        )}
                       </div>
                     </div>
                   </td>
@@ -637,6 +705,14 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
                               aria-label={`Select ${item.productName}`}
                             />
                           )}
+                          {marks[item.productId] && (
+                            <LinePicture
+                              productId={item.productId}
+                              name={item.productName}
+                              mark={marks[item.productId]}
+                              onOpen={() => setOpenPhoto({ id: marks[item.productId].photoId, event: item.event })}
+                            />
+                          )}
                           <div className="flex-1 min-w-0">
                             <div className="text-xs text-foreground">{item.productName}</div>
                             {/* Same badge as desktop — tap to see who ordered. */}
@@ -651,6 +727,9 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
                               {" · "}Rp {fmt(item.price)}
                               {item.valas > 0 && ` · ${item.currency} ${fmt(item.valas)}`}
                             </div>
+                            {withSeller.has(item.productId) && (
+                              <div className="text-[11px] text-faint font-normal tabular-nums">{withSeller.get(item.productId)} with seller</div>
+                            )}
                           </div>
                           {/* Match desktop: bold = remaining to buy, faded "/ total" only when partially bought. */}
                           <div className="text-sm font-bold tabular-nums whitespace-nowrap text-foreground">
@@ -700,6 +779,21 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
         <PurchaseModal
           onClose={() => setPurchaseOpen(false)}
           onProcessed={handleBoughtSuccess}
+        />
+      )}
+
+      {addingPhotos && (
+        // It closes itself once every photo is up, and stays open for the ones that failed.
+        <AddPhotosSheet label="store" onAdded={() => void reloadBoard()} onClose={() => setAddingPhotos(false)} />
+      )}
+      {openPhoto && (
+        <PhotoSheet
+          key={openPhoto.id}
+          photoId={openPhoto.id}
+          event={openPhoto.event}
+          placingProductId={null}
+          onChanged={handlePhotoChanged}
+          onClose={() => { setOpenPhoto(null); refreshAfterPhoto() }}
         />
       )}
 
