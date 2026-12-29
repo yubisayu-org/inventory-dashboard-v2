@@ -195,6 +195,16 @@ lists the photos labelled Chat Order; a Store Order photo serves the list's
 lines (below). An item is never in both: a product is marked on one photo
 only, and a photo has one label.
 
+**Marking, changed on the day it went live (2026-12-29).** After her first use the owner
+asked for the place first: "i like pin first for chat order". She taps where a product
+sits, and then chooses the product for that spot; a hollow ring shows the place while she
+chooses. Choosing first and tapping after still works, and is how a mark is moved from the
+list. The search she chooses from looks for each word on its own, in the name or the
+store, and lists first the products with pieces still to buy that are on no photo yet —
+in a store of 407 products the first 20 by name never held the one she wanted. A size
+guessed from the name is shown for her to confirm before a place-first mark is saved,
+since it is drawn on the picture the seller gets.
+
 **Marking.** She opens a photo, chooses a product, then taps where it sits.
 Choosing is a search over products, narrowed first to the photo's store; once
 one colour of a family is marked, the family's other members are offered as

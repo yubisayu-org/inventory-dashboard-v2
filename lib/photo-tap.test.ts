@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { nearestSpot, tapToPoint } from "./photo-tap"
+import { nearestSpot, sharedSpot, spotsWithin, tapToPoint } from "./photo-tap"
 
 const box = { left: 100, top: 50, width: 400, height: 200 }
 
@@ -31,4 +31,27 @@ test("between two dots a tap joins the nearer", () => {
   const near = { x: 0.55, y: 0.5 }
   assert.equal(nearestSpot(315, 150, box, [{ x: 0.5, y: 0.5 }, near], 28), near)
   assert.equal(nearestSpot(315, 150, box, [], 28), null)
+})
+
+test("a product shares a spot only when another product is already on it", () => {
+  const marks = [
+    { productId: 1, x: 0.2, y: 0.2 },
+    { productId: 2, x: 0.6, y: 0.6 },
+    { productId: 3, x: 0.6, y: 0.6 },
+  ]
+  // A new product on another's spot shares it.
+  assert.deepEqual(sharedSpot(9, { x: 0.2, y: 0.2 }, marks), { x: 0.2, y: 0.2 })
+  // A product on its own spot, alone there, shares nothing: it is only being moved.
+  assert.equal(sharedSpot(1, { x: 0.2, y: 0.2 }, marks), null)
+  // Its own spot, with another product on it, is still shared.
+  assert.deepEqual(sharedSpot(2, { x: 0.6, y: 0.6 }, marks), { x: 0.6, y: 0.6 })
+  // No spot was near the tap.
+  assert.equal(sharedSpot(9, null, marks), null)
+})
+
+test("the spots a fingertip covers are listed nearest first, and the far ones left out", () => {
+  // The box is 400 wide and 200 high from (100, 50): these sit 4, 12 and 80 pixels right of the tap.
+  const near = { x: 0.26, y: 0.5 }, nearer = { x: 0.51, y: 0.5 }, mid = { x: 0.53, y: 0.5 }, far = { x: 0.7, y: 0.5 }
+  assert.deepEqual(spotsWithin(300, 150, box, [far, mid, nearer, near], 28), [nearer, mid])
+  assert.deepEqual(spotsWithin(300, 150, box, [far], 28), [])
 })

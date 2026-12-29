@@ -7,7 +7,7 @@ import OrderControls from "@/components/product-photos/OrderControls"
 import SpotBadge from "@/components/product-photos/SpotBadge"
 import { useModalDismiss } from "@/hooks/useModalDismiss"
 import { guessTag, spotsOf, type BoardMark, type BoardPhoto } from "@/lib/chat-order-math"
-import { nearestSpot, tapToPoint } from "@/lib/photo-tap"
+import { nearestSpot, sharedSpot, spotsWithin, tapToPoint } from "@/lib/photo-tap"
 
 /** How near a dot a tap must land to mean that dot, in screen pixels: about a fingertip. */
 const JOIN_REACH = 28
@@ -60,8 +60,9 @@ async function callOrThrow(url: string, method?: string, body?: unknown) {
 }
 
 /**
- * One photo and the products on it. A product is marked by choosing it and then tapping
- * where it sits; a mark is moved the same way.
+ * One photo and the products on it. A product is marked by tapping where it sits and then
+ * choosing it, or the other way round: choosing it first and then tapping. A mark is moved
+ * either way too.
  *
  * `placingProductId` opens the sheet with that product already chosen. `onChanged` is called
  * after every saved change, and before `onClose` when the photo was deleted. It can also come
@@ -83,6 +84,17 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
   // What she made of the armed product's size, or null while it is still the guess.
   const [typedSize, setTypedSize] = useState<string | null>(null)
   const [joining, setJoining] = useState<Joining | null>(null)
+  // A place she tapped with no product chosen yet, and the spots of marks her fingertip
+  // covered, nearest first. It stays until the product for it is saved, or she cancels: a
+  // product chosen for it can still be changed for another. Never set while one is armed.
+  const [pin, setPin] = useState<{ tapped: Point; near: Point[] } | null>(null)
+  // A product about to go on the place alone, with a guessed size she has not seen yet.
+  const [sizing, setSizing] = useState<{ product: Product; point: Point; tag: string } | null>(null)
+  const pickerRef = useRef<HTMLDivElement>(null)
+  // What a product fetched after a pick must go by: she may have moved on meanwhile.
+  const now = useRef({ open: true, busy: false, hasPlace: false, forming: false, choose: (_: Product) => {} })
+  // Counts her choices and cancels, so a product that arrives late can tell it was overtaken.
+  const turn = useRef(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const imageRef = useRef<HTMLImageElement>(null)
@@ -114,7 +126,18 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
     if (placingProductId === null) return
     let live = true
     fetchProduct(placingProductId)
-      .then((product) => { if (live) setArmed((current) => current ?? product) })
+      .then((product) => {
+        if (!live) return
+        const { hasPlace, busy, forming, choose } = now.current
+        // She tapped a place while it was loading, so it goes there; unless she has chosen
+        // another product for that place meanwhile, even one still loading, which this one
+        // must not push aside.
+        if (hasPlace) {
+          if (!busy && !forming && turn.current === 0) choose(product)
+          return
+        }
+        setArmed((current) => current ?? product)
+      })
       .catch((err) => { if (live) setError(messageOf(err)) })
     return () => { live = false }
   }, [placingProductId])
@@ -127,6 +150,8 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
   // trip, keep a plain dot.
   const badges = event ? spotsOf(marks.map((m) => ({ x: m.x, y: m.y, tag: m.tag, count: m.toOrder }))) : []
   const isAt = (a: Point, b: Point) => a.x === b.x && a.y === b.y
+  // Where the ring is drawn: the spot a tag form is about, else the place she tapped.
+  const pending: Point | null = joining?.point ?? sizing?.point ?? pin?.near[0] ?? pin?.tapped ?? null
 
   function close() {
     // On an iPhone tapping a button leaves the cursor where it was, and a tag is saved when
@@ -136,22 +161,61 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
   }
 
   function disarm() {
+    turn.current++
     setArmed(null)
     setTypedSize(null)
     setJoining(null)
+    setPin(null)
+    setSizing(null)
   }
 
   // Escape steps back out of placing before it closes the sheet.
-  useModalDismiss(() => { if (armed) disarm(); else close() })
+  useModalDismiss(() => { if (armed || pin || joining || sizing) disarm(); else close() })
+
+  // The list of products sits below the photo on a phone, and the next tap belongs on it.
+  useEffect(() => {
+    if (pin) pickerRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" })
+  }, [pin])
 
   function arm(product: Product) {
     setArmed(product)
     setTypedSize(null)
     setJoining(null)
+    setPin(null)
+    setSizing(null)
     setSearching(false)
     setError(null)
     // The list sits below the photo on a phone, and the next tap belongs on the photo.
     imageRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" })
+  }
+
+  /** She chose a product: onto the place she tapped, if she tapped first; else the next tap places it. */
+  function choose(product: Product) {
+    turn.current++
+    if (pin) settle(product, pin.tapped, pin.near, null)
+    else arm(product)
+  }
+
+  useEffect(() => {
+    now.current = { open: true, busy, hasPlace: pin !== null, forming: joining !== null || sizing !== null, choose }
+    return () => { now.current.open = false }
+  })
+
+  /** A product picked from the search, which is fetched first: by then she may have moved on. */
+  async function pick(id: number) {
+    if (now.current.busy) return
+    setError(null)
+    const mine = ++turn.current
+    try {
+      const product = await fetchProduct(id)
+      // Nothing is placed after the sheet closed, during another save, or once she has
+      // chosen another product or cancelled while this one was loading. A tap that only
+      // moved the place does not count: the product goes where the ring now is.
+      if (!now.current.open || now.current.busy || mine !== turn.current) return
+      now.current.choose(product)
+    } catch (err) {
+      if (now.current.open) setError(messageOf(err))
+    }
   }
 
   async function changed() {
@@ -185,25 +249,55 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
     }
     if (!answer.ok) throw new Error(answer.json.error ?? "Failed to save the mark")
     disarm()
+    // Back to the photo, where the next product is tapped.
+    imageRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" })
     await changed()
   }
 
   function tapPhoto(e: React.MouseEvent<HTMLImageElement>) {
-    if (!armed || joining || busy || image !== "ready") return
+    if (joining || sizing || busy || image !== "ready") return
     const box = e.currentTarget.getBoundingClientRect()
     const point = tapToPoint(e.clientX, e.clientY, box)
-    const others = marks.filter((m) => m.productId !== armed.id)
 
-    const spot = nearestSpot(e.clientX, e.clientY, box, others, JOIN_REACH)
-    if (spot) {
-      // Marks that already share a spot all have tags, so at most one here is without.
-      const untagged = others.find((m) => m.x === spot.x && m.y === spot.y && !m.tag)
+    if (!armed) {
+      // The place first: the product for it is chosen next. A second tap moves the place.
+      const near = spotsWithin(e.clientX, e.clientY, box, marks, JOIN_REACH).map(({ x, y }) => ({ x, y }))
       setError(null)
+      setPin({ tapped: point, near })
+      setSearching(true)
+      return
+    }
+
+    const others = marks.filter((m) => m.productId !== armed.id)
+    const spot = nearestSpot(e.clientX, e.clientY, box, others, JOIN_REACH)
+    settle(armed, point, spot ? [spot] : [], size)
+  }
+
+  /**
+   * Puts a product on a place: beside the products already on a spot her fingertip covered
+   * (`near`, nearest first), or alone. `shownSize` is the size she saw in the banner before
+   * tapping, or null when the place came first and she has seen none yet. A place that came
+   * first stays pending until the save went through, so a refused save can be tried again.
+   */
+  function settle(product: Product, tapped: Point, near: Point[], shownSize: string | null) {
+    const own = marks.find((m) => m.productId === product.id)
+    const guess = guessTag(product.name, product.variantLabel)
+    // The nearest spot another product is on: a spot that holds only this product's own
+    // mark is no one to share with.
+    const shared = near.map((spot) => sharedSpot(product.id, spot, marks)).find((spot) => spot !== null) ?? null
+    setError(null)
+    // A choice made for the place before this one gives way to it.
+    setJoining(null)
+    setSizing(null)
+
+    if (shared) {
+      // Marks that already share a spot all have tags, so at most one here is without.
+      const untagged = marks.find((m) => m.productId !== product.id && m.x === shared.x && m.y === shared.y && !m.tag)
       setJoining({
-        product: armed,
-        point: { x: spot.x, y: spot.y },
-        tapped: point,
-        tag: armedMark?.tag || size,
+        product,
+        point: shared,
+        tapped,
+        tag: own?.tag || (shownSize ?? guess),
         untagged: untagged
           ? { product: productOf(untagged), tag: guessTag(untagged.name, untagged.variantLabel) }
           : null,
@@ -211,7 +305,13 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
       return
     }
 
-    placeAlone(armed, point, size)
+    // A size is drawn on the picture the seller gets, so a guessed one is shown to her first.
+    if (shownSize === null && !own && guess) {
+      setSizing({ product, point: tapped, tag: guess })
+      return
+    }
+
+    placeAlone(product, tapped, shownSize ?? "")
   }
 
   /** `tag` is what the screen shows as its size. A mark that is only moved keeps its own. */
@@ -348,6 +448,28 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
               </Button>
             </div>
           </form>
+        ) : sizing ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!busy) placeAlone(sizing.product, sizing.point, sizing.tag)
+            }}
+            className="shrink-0 px-5 py-3 border-b border-cream-border bg-brand-light flex flex-col gap-2"
+          >
+            <JoinTag name={sizing.product.name} value={sizing.tag} onChange={(tag) => setSizing({ ...sizing, tag })} />
+            <p className="text-xs text-muted-strong">The size is drawn on the picture the seller gets. Empty it for none.</p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button type="button" variant="secondary" disabled={busy} onClick={disarm} className="min-h-11 md:min-h-0">Cancel</Button>
+              <Button type="submit" disabled={busy} className="min-h-11 md:min-h-0">{busy ? "Saving…" : "Save"}</Button>
+            </div>
+          </form>
+        ) : pin ? (
+          <div className="shrink-0 pl-5 pr-3 py-2 border-b border-cream-border bg-brand-light flex flex-wrap items-center gap-2">
+            <p role="status" className="flex-1 min-w-0 text-sm text-foreground break-words">
+              {busy ? "Saving…" : "Choose the product for this spot"}
+            </p>
+            <Button variant="secondary" disabled={busy} onClick={disarm} className="shrink-0 min-h-11 md:min-h-0">Cancel</Button>
+          </div>
         ) : armed && (
           <div className="shrink-0 pl-5 pr-3 py-2 border-b border-cream-border bg-brand-light flex flex-wrap items-center gap-2">
             <p role="status" className="flex-1 min-w-0 text-sm text-foreground break-words">
@@ -400,9 +522,16 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                     onError={() => setImage("failed")}
                     onClick={tapPhoto}
                     className={`block w-full h-auto rounded-xl bg-surface-sunken touch-manipulation ${
-                      armed && image === "ready" ? "cursor-crosshair ring-2 ring-brand" : ""
+                      image !== "ready" ? "" : armed || pin ? "cursor-crosshair ring-2 ring-brand" : "cursor-crosshair"
                     }`}
                   />
+                  {pending && (
+                    // The place waiting for its product: hollow, so it is not taken for a mark.
+                    <span
+                      style={{ left: `${pending.x * 100}%`, top: `${pending.y * 100}%` }}
+                      className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 w-6 h-6 rounded-full border-[3px] border-brand bg-white/80 shadow"
+                    />
+                  )}
                   {badges.map((spot) => (
                     <SpotBadge
                       key={`${spot.x}|${spot.y}`}
@@ -448,7 +577,7 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                 <div>
                   <h4 className="text-sm font-semibold text-foreground">Products on this photo</h4>
                   {marks.length === 0 ? (
-                    <p className="text-xs text-faint mt-1">None yet. Add one, then tap where it sits.</p>
+                    <p className="text-xs text-faint mt-1">None yet. Tap the photo where a product sits, then choose it.</p>
                   ) : (
                     <ul className="mt-1 divide-y divide-cream-border">
                       {marks.map((m) => (
@@ -460,7 +589,7 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                             label={`Move ${m.name}`}
                             pressed={m.productId === armed?.id}
                             disabled={busy}
-                            onClick={() => (m.productId === armed?.id ? disarm() : arm(productOf(m)))}
+                            onClick={() => (m.productId === armed?.id ? disarm() : choose(productOf(m)))}
                           >
                             <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0Z" />
                             <circle cx="12" cy="10" r="3" />
@@ -485,7 +614,7 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                           disabled={busy}
                           title={s.name}
                           aria-pressed={s.id === armed?.id}
-                          onClick={() => arm(s)}
+                          onClick={() => choose(s)}
                           className={`min-h-11 md:min-h-0 max-w-full px-3 py-1.5 rounded-lg border text-sm text-left break-words transition-colors disabled:opacity-50 ${
                             s.id === armed?.id
                               ? "bg-brand text-white border-brand"
@@ -511,7 +640,10 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                   {searching && (
                     // The picker is sized for a mouse; here it is used with a thumb.
                     <div
-                      className="[&_button]:min-h-11 md:[&_button]:min-h-0 [&_input]:min-h-11 md:[&_input]:min-h-0 [&_input]:text-base md:[&_input]:text-sm"
+                      ref={pickerRef}
+                      // Tall from the start on a phone: scrolled into view while it is still
+                      // only its box, the products found a moment later would be out of sight.
+                      className="min-h-80 md:min-h-0 [&_button]:min-h-11 md:[&_button]:min-h-0 [&_input]:min-h-11 md:[&_input]:min-h-0 [&_input]:text-base md:[&_input]:text-sm"
                     >
                       <ProductSearchPicker
                         // The store with a space after it: what she types next narrows that
@@ -519,14 +651,7 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                         initialQuery={`${photo.store} `}
                         searchUrl={`/api/product-photos/products?event=${encodeURIComponent(event)}`}
                         alreadyAddedIds={new Set(marks.map((m) => m.productId))}
-                        onPick={async ({ id }) => {
-                          setError(null)
-                          try {
-                            arm(await fetchProduct(id))
-                          } catch (err) {
-                            setError(messageOf(err))
-                          }
-                        }}
+                        onPick={({ id }) => pick(id)}
                       />
                     </div>
                   )}
