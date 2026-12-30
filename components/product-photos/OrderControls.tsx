@@ -74,15 +74,20 @@ function useShared(photoId: number, event: string): Shown | undefined {
  * `how="save"`: no share sheet. The pictures are drawn and shown below, to be pressed and
  * held and saved to Photos, which is the only way a picture gets from this page into WeChat.
  *
+ * `label`: for a button that shows a picture and no words. It is what the button is called,
+ * and while the pictures are drawn the button turns a wheel in place of "Preparing…".
+ *
  * Belongs in a row that wraps: what it shows below the button takes the full width.
  * `beforeShare` is waited for before anything is drawn; if it rejects, nothing is shared.
  */
-export function ShareButton({ photoIds, event, beforeShare, how = "share", variant, children }: {
+export function ShareButton({ photoIds, event, beforeShare, how = "share", variant, label, className = "", children }: {
   photoIds: number[]
   event: string
   beforeShare?: () => Promise<void>
   how?: "share" | "save"
   variant?: "primary" | "secondary"
+  label?: string
+  className?: string
   children: React.ReactNode
 }) {
   const [busy, setBusy] = useState(false)
@@ -114,7 +119,19 @@ export function ShareButton({ photoIds, event, beforeShare, how = "share", varia
 
   return (
     <>
-      <Button variant={variant} disabled={busy} onClick={share} className={buttonCls}>{busy ? "Preparing…" : children}</Button>
+      <Button
+        variant={variant}
+        disabled={busy}
+        onClick={share}
+        aria-label={label}
+        title={label}
+        aria-busy={busy}
+        className={`${buttonCls} ${className}`}
+      >
+        {!busy ? children : label
+          ? <span aria-hidden className="inline-block w-4 h-4 rounded-full border-2 border-current border-t-transparent animate-spin" />
+          : "Preparing…"}
+      </Button>
       {error && <p role="alert" className="basis-full text-sm text-red-700 break-words">{error}</p>}
       {saved.length > 0 && (
         <div className="basis-full flex flex-col gap-2 rounded-lg border border-cream-border bg-surface-muted p-3">
