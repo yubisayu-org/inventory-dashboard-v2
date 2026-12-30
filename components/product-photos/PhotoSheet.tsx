@@ -80,6 +80,8 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
   const [image, setImage] = useState<"loading" | "ready" | "failed">("loading")
   const [imageTries, setImageTries] = useState(0)
   const [searching, setSearching] = useState(false)
+  // The search lists only what is on the shopping list, so it stays short; this lists the rest too.
+  const [allProducts, setAllProducts] = useState(false)
   const [armed, setArmed] = useState<Product | null>(null)
   // What she made of the armed product's size, or null while it is still the guess.
   const [typedSize, setTypedSize] = useState<string | null>(null)
@@ -108,19 +110,24 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
   const load = useCallback(async () => {
     const turn = ++loads.current
     try {
-      const json = await callOrThrow(`/api/product-photos/${photoId}?event=${encodeURIComponent(event)}`)
+      const json = await callOrThrow(`/api/product-photos/${photoId}?event=${encodeURIComponent(event)}${allProducts ? "&all=1" : ""}`)
       if (turn !== loads.current) return
       setBoard(json.photo)
       setSuggestions(json.suggestions)
     } catch (err) {
       if (turn === loads.current) setError(messageOf(err))
     }
-  }, [photoId, event])
+  }, [photoId, event, allProducts])
 
   useEffect(() => {
     void load()
     return () => { loads.current++ }
   }, [load])
+
+  // A save that began before she switched between the short list and all products must
+  // reload with the switch as it is now, not as it was when the save began.
+  const latestLoad = useRef(load)
+  useEffect(() => { latestLoad.current = load }, [load])
 
   useEffect(() => {
     if (placingProductId === null) return
@@ -220,7 +227,7 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
 
   async function changed() {
     onChanged()
-    await load()
+    await latestLoad.current()
   }
 
   /** One change at a time, with whatever refuses it shown to her. */
@@ -643,13 +650,25 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                       ref={pickerRef}
                       // Tall from the start on a phone: scrolled into view while it is still
                       // only its box, the products found a moment later would be out of sight.
-                      className="min-h-80 md:min-h-0 [&_button]:min-h-11 md:[&_button]:min-h-0 [&_input]:min-h-11 md:[&_input]:min-h-0 [&_input]:text-base md:[&_input]:text-sm"
+                      className="min-h-80 md:min-h-0 [&_button]:shrink-0 [&_button]:min-h-11 md:[&_button]:min-h-0 [&_input]:min-h-11 md:[&_input]:min-h-0 [&_input]:text-base md:[&_input]:text-sm"
                     >
+                      <p className="mb-2 flex flex-wrap items-center gap-x-2 text-xs text-muted-strong">
+                        {allProducts ? "All products." : "Only products on the shopping list, not on a photo yet."}
+                        <button
+                          type="button"
+                          onClick={() => setAllProducts(!allProducts)}
+                          className="text-brand hover:underline"
+                        >
+                          {allProducts ? "Only the shopping list" : "Show all products"}
+                        </button>
+                      </p>
                       <ProductSearchPicker
                         // The store with a space after it: what she types next narrows that
                         // store down, since each word is looked for on its own.
                         initialQuery={`${photo.store} `}
-                        searchUrl={`/api/product-photos/products?event=${encodeURIComponent(event)}`}
+                        searchUrl={`/api/product-photos/products?event=${encodeURIComponent(event)}${allProducts ? "" : "&only=tobuy"}`}
+                        stacked
+                        emptyText={allProducts ? "No product matches." : "Nothing on the shopping list matches."}
                         alreadyAddedIds={new Set(marks.map((m) => m.productId))}
                         onPick={({ id }) => pick(id)}
                       />

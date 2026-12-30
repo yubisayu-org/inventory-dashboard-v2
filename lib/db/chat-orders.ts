@@ -308,10 +308,21 @@ export async function answerSent(
   })
 }
 
-/** Members of the families already marked on this photo that are on no photo yet. */
+/**
+ * Members of the families already marked on this photo that are on no photo yet. With
+ * `onlyToBuy`, only those with pieces still to buy, on the trip given or else on any trip:
+ * the same short list the photo's search gives, so a shoe in every size is not forty chips.
+ */
 export async function familySuggestions(
   photoId: number,
+  { event = "", onlyToBuy = false }: { event?: string; onlyToBuy?: boolean } = {},
 ): Promise<{ id: number; name: string; variantLabel: string | null }[]> {
+  const toBuy = sql`
+    AND EXISTS (
+      SELECT 1 FROM orders o
+       WHERE o.product_id = p.id
+         AND o.unit > COALESCE(o.unit_buy, 0)
+         AND (${event} = '' OR o.event = ${event}))`
   const rows = await sql<{ id: number; name: string; variantLabel: string | null }[]>`
     SELECT p.id, p.name, p.variant_label AS "variantLabel" FROM products p
      WHERE p.family_id IN (
@@ -319,6 +330,7 @@ export async function familySuggestions(
                JOIN products fp ON fp.id = m.product_id
               WHERE m.photo_id = ${photoId})
        AND NOT EXISTS (SELECT 1 FROM product_photo_marks m WHERE m.product_id = p.id)
+       ${onlyToBuy ? toBuy : sql``}
      ORDER BY p.id`
   return rows.map((r) => ({ ...r }))
 }
