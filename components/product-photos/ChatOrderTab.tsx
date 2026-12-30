@@ -70,7 +70,6 @@ export default function ChatOrderTab({ event, onEventChange, search, onSearchCha
         onAddPhotos={() => setAdding(true)}
       />
 
-      {!event && <p className="mb-3 text-sm text-muted">Choose a trip to see what to order.</p>}
 
       {error && (
         <div role="alert" className="mb-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 flex items-center justify-between gap-3 text-sm text-red-700">
@@ -110,7 +109,7 @@ export default function ChatOrderTab({ event, onEventChange, search, onSearchCha
                 <div className="mb-2 flex flex-wrap items-center gap-2">
                   <h2 className="flex-1 min-w-0 text-base font-semibold text-foreground break-words">{store}</h2>
                   {event && toShare.length > 1 && (
-                    <ShareButton photoIds={toShare} event={event}>Share all</ShareButton>
+                    <ShareButton photoIds={toShare} event={event} how="save">Save all</ShareButton>
                   )}
                 </div>
                 {/* Small, because a trip has hundreds of them: three across on a phone, six
