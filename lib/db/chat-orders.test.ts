@@ -3,7 +3,8 @@ import assert from "node:assert/strict"
 import sql from "../db-pool"
 import type { BoardPhoto } from "../chat-order-math"
 import { createPhoto, setMark, updatePhoto } from "./product-photos"
-import { markProductBought } from "./shopping-list"
+import { markProductBought, markProductOutOfStock } from "./shopping-list"
+import { closeBoughtSent } from "./chat-order-close"
 import {
   answerSent, familySuggestions, getBoard, markSent, openSentByProduct, undoSent,
   AlreadyAnsweredError, AnswerTooLargeError, NothingToSendError,
@@ -627,4 +628,89 @@ test("a photo's search lists first what is ordered and not on a photo yet", asyn
   const cut = await searchProductsToMark(store, { onlyToMark: true, limit: 2 })
   assert.deepEqual(cut.products.map((p) => p.id), [c, d])
   assert.equal(cut.more, true)
+})
+
+// ─── Bought on the Shopping List while the order is with the seller ─────────
+
+const buyOnList = (bag: Bag, colour: "Red" | "Black" | "White", quantityBought: number) =>
+  markProductBought({
+    event: EVENT, productId: bag[colour.toLowerCase() as "red" | "black" | "white"],
+    productName: `${bag.name} - ${colour}`, quantityBought, receipt: "",
+  }, "tester")
+
+const closedAt = async (chatOrderId: number) =>
+  (await sql<{ answered_at: Date | null }[]>`SELECT answered_at FROM chat_orders WHERE id = ${chatOrderId}`)[0].answered_at
+
+test("an order all bought on the Shopping List is no longer with the seller", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester")
+
+  // Some of it is still to buy: the seller is still asked for that.
+  await buyOnList(bag, "Red", 3)
+  await buyOnList(bag, "Black", 2)
+  await buyOnList(bag, "White", 3)
+  assert.equal((await boardOf(bag.photoId)).openSent.length, 1)
+  assert.equal(await closedAt(id), null)
+
+  await buyOnList(bag, "White", 1)
+  assert.deepEqual((await boardOf(bag.photoId)).openSent, [])
+  assert.ok(await closedAt(id))
+  // No answer was typed, so none is recorded: what the seller confirmed stays unknown.
+  assert.deepEqual(
+    [...await sql`SELECT qty_confirmed FROM chat_order_lines WHERE chat_order_id = ${id}`].map((l) => l.qty_confirmed),
+    [null, null, null])
+  await assert.rejects(undoSent(id, "tester"), AlreadyAnsweredError)
+
+  // What is ordered afterwards is asked for on the next picture, not taken for sent.
+  await order(bag.red, 2)
+  const photo = await boardOf(bag.photoId)
+  assert.deepEqual(perColour(bag, photo, "toOrder"), [2, 0, 0])
+  assert.deepEqual(perColour(bag, photo, "withSeller"), [0, 0, 0])
+})
+
+test("pieces that came off as out of stock close the order too", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester", { [bag.red]: 3 })
+  await markProductOutOfStock({ event: EVENT, productId: bag.red, quantityOutOfStock: 3 }, "tester")
+  assert.ok(await closedAt(id))
+  assert.deepEqual((await boardOf(bag.photoId)).openSent, [])
+})
+
+test("buying for one trip leaves the other trip's order with the seller", async () => {
+  const bag = await makeBag()
+  await order(bag.red, 1, OTHER_EVENT)
+  const other = await markSent(bag.photoId, OTHER_EVENT, "tester")
+  const here = await markSent(bag.photoId, EVENT, "tester", { [bag.red]: 3 })
+
+  await buyOnList(bag, "Red", 3)
+  assert.ok(await closedAt(here.id))
+  assert.equal(await closedAt(other.id), null)
+})
+
+test("a purchase written some other way is caught by closing the trip's bought orders", async () => {
+  const bag = await makeBag()
+  const whole = await markSent(bag.photoId, EVENT, "tester", { [bag.red]: 3, [bag.black]: 2 })
+  await sql`UPDATE orders SET unit_buy = unit WHERE event = ${EVENT} AND product_id = ${bag.red}`
+  // The trip's other orders are looked at as well, so only this one is counted on.
+  await closeBoughtSent(EVENT)
+  assert.equal(await closedAt(whole.id), null)
+  await sql`UPDATE orders SET unit_buy = unit WHERE event = ${EVENT} AND product_id = ${bag.black}`
+  assert.ok(await closeBoughtSent(EVENT) >= 1)
+  const at = await closedAt(whole.id)
+  assert.ok(at)
+  // Closed once: a later purchase for the trip does not touch it again.
+  await closeBoughtSent(EVENT)
+  assert.deepEqual(await closedAt(whole.id), at)
+})
+
+test("the seller's answer still saves its own receipt when it buys the last pieces", async () => {
+  const bag = await makeBag()
+  const { id } = await markSent(bag.photoId, EVENT, "tester")
+  await answerSent(id, answer(bag, 3, 2, 4, "INV-LAST"), "tester")
+  const [saved] = await sql`SELECT answered_at, receipt FROM chat_orders WHERE id = ${id}`
+  assert.ok(saved.answered_at)
+  assert.equal(saved.receipt, "INV-LAST")
+  assert.deepEqual(
+    [...await sql`SELECT qty_confirmed FROM chat_order_lines WHERE chat_order_id = ${id} ORDER BY id`].map((l) => l.qty_confirmed),
+    [3, 2, 4])
 })
