@@ -259,18 +259,19 @@ export interface ProductToMark {
 }
 
 /**
- * The active products a search finds, for marking one on a photo. Every word must be in
+ * The products a search finds, for marking one on a photo: the active ones, and any with
+ * pieces still to buy. Every word must be in
  * the name or the store, each on its own: the search starts on the photo's store, and what
  * she types after it narrows that store down.
  *
  * Listed first are the products with pieces still to buy that are on no photo yet, for the
  * trip given or else for any trip, so a store with hundreds of products opens on the few
- * she came to mark. That is only an order to list in: the numbers to buy are the board's.
- * `more` says the list was cut short.
+ * she came to mark. With `onlyToMark` nothing else is listed at all. Either way it is only
+ * what to list: the numbers to buy are the board's. `more` says the list was cut short.
  */
 export async function searchProductsToMark(
   query: string,
-  { event = "", limit = 50 }: { event?: string; limit?: number } = {},
+  { event = "", limit = 50, onlyToMark = false }: { event?: string; limit?: number; onlyToMark?: boolean } = {},
   db: DBExecutor = sql,
 ): Promise<{ products: ProductToMark[]; more: boolean }> {
   if (query.trim().length < 2) return { products: [], more: false }
@@ -278,19 +279,23 @@ export async function searchProductsToMark(
     .map((pattern) => db`(p.name ILIKE ${pattern} OR p.store ILIKE ${pattern})`)
     .reduce((all, one) => db`${all} AND ${one}`)
   const rows = await db`
-    SELECT p.id, p.name, p.store, p.price,
-      (
-        NOT EXISTS (SELECT 1 FROM product_photo_marks m WHERE m.product_id = p.id)
-        AND EXISTS (
-          SELECT 1 FROM orders o
-          WHERE o.product_id = p.id
-            AND o.unit > COALESCE(o.unit_buy, 0)
-            AND (${event} = '' OR o.event = ${event})
-        )
-      ) AS to_mark
-    FROM products p
-    WHERE p.is_active AND ${everyWord}
-    ORDER BY to_mark DESC, p.name
+    SELECT found.* FROM (
+      SELECT p.id, p.name, p.store, p.price, p.is_active,
+        (
+          NOT EXISTS (SELECT 1 FROM product_photo_marks m WHERE m.product_id = p.id)
+          AND EXISTS (
+            SELECT 1 FROM orders o
+            WHERE o.product_id = p.id
+              AND o.unit > COALESCE(o.unit_buy, 0)
+              AND (${event} = '' OR o.event = ${event})
+          )
+        ) AS to_mark
+      FROM products p
+      WHERE ${everyWord}
+    ) found
+    -- A product switched off is still on the shopping list while pieces of it are to buy.
+    WHERE ${onlyToMark ? db`found.to_mark` : db`(found.is_active OR found.to_mark)`}
+    ORDER BY found.to_mark DESC, found.name
     LIMIT ${limit + 1}`
   return {
     products: rows.slice(0, limit).map((r) => ({

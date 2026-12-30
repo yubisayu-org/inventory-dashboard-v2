@@ -19,7 +19,8 @@ export async function GET(req: NextRequest, { params }: Params) {
     if (!found) return notFound()
     const [[photo], suggestions] = await Promise.all([
       getBoard(event, { photoId: found.id }),
-      familySuggestions(found.id),
+      // Every member of the family only when she asked to see all products.
+      familySuggestions(found.id, { event, onlyToBuy: req.nextUrl.searchParams.get("all") !== "1" }),
     ])
     // Deleted between the two reads.
     if (!photo) return notFound()

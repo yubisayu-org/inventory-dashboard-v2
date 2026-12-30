@@ -6,6 +6,7 @@ import EventSelect from "@/components/EventSelect"
 import { useSheetOptions } from "@/hooks/useSheetOptions"
 import { fetchJson } from "@/lib/api-fetch"
 import { groupBoard, spotsOf, type BoardPhoto } from "@/lib/chat-order-math"
+import { coverPoint } from "@/lib/photo-tap"
 import AddPhotosSheet from "./AddPhotosSheet"
 import OrderControls, { ShareButton } from "./OrderControls"
 import PhotoSheet from "./PhotoSheet"
@@ -143,13 +144,14 @@ function PhotoCard({ board, event, onOpen, onChanged }: {
 
   return (
     <article className="rounded-xl border border-cream-border bg-white p-3 flex flex-col gap-2">
-      {/* This box is exactly the picture, with no border or padding of its own: a mark is a
-          share of it. */}
+      {/* Every card the same square, whatever shape its photo is, so the cards line up with
+          no gaps: the photo fills it and loses its sides, or its top and bottom. The whole
+          photo is one tap away, and the picture that is shared is never cropped. */}
       <button
         type="button"
         onClick={onOpen}
         aria-label={marks.length === 0 ? "Tap to mark this photo" : "Open this photo"}
-        className="relative block w-full touch-manipulation"
+        className="relative block w-full aspect-square overflow-hidden rounded-lg bg-surface-sunken touch-manipulation"
       >
         {/* eslint-disable-next-line @next/next/no-img-element -- our own stored photo, behind
             the sign-in; next/image could not fetch it. */}
@@ -159,9 +161,12 @@ function PhotoCard({ board, event, onOpen, onChanged }: {
           height={photo.height}
           loading="lazy"
           alt=""
-          className={`block w-full h-auto rounded-lg bg-surface-sunken ${dimmed ? "opacity-40" : ""}`}
+          className={`absolute inset-0 block w-full h-full object-cover ${dimmed ? "opacity-40" : ""}`}
         />
-        {spotsOf(marks.map((m) => ({ x: m.x, y: m.y, tag: m.tag, count: m.toOrder }))).map((spot) => (
+        {/* A number follows its mark to where the crop put it. One whose mark was cut away is
+            pulled back to the edge by the badge itself; two of those can land on each other,
+            and the counts under the card are the ones to go by. */}
+        {spotsOf(marks.map((m) => ({ ...coverPoint(m, photo.width, photo.height), tag: m.tag, count: m.toOrder }))).map((spot) => (
           <SpotBadge key={`${spot.x}|${spot.y}`} spot={spot} />
         ))}
         {marks.length === 0 && (
