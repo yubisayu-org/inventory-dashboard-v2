@@ -38,6 +38,6 @@ export async function POST(req: NextRequest, { params }: Params) {
     if (err instanceof Error && err.message.startsWith("Fill in how many")) {
       return badRequest(err.message)
     }
-    return failed("Failed to save the seller's answer", err)
+    return failed("Failed to save what was purchased", err)
   }
 }

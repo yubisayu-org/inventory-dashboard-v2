@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import {
-  chatLines, groupBoard, searchBoard, storeLines, guessTag, needsHer, overtaken, parseShown, spotsOf, spotTotals, toOrder, type BoardPhoto, type OpenSent,
+  chatLines, groupBoard, panelRows, searchBoard, storeLines, guessTag, needsHer, overtaken, parseShown, spotsOf, spotTotals, toOrder, type BoardPhoto, type OpenSent,
 } from "./chat-order-math"
 
 test("a picture asks for what is not already with the seller, and never less than nothing", () => {
@@ -226,4 +226,96 @@ test("Store Order lists a Chat Order line only when she searches for it", () => 
   assert.deepEqual(storeLines(lines, chat, "clip", matches), [lines[0]])
   // With no Chat Order lines the list is the list.
   assert.deepEqual(storeLines(lines, [], "", matches), lines)
+})
+
+// ─── The one list of the opened photo ───────────────────────────────────────
+
+const panelMark = (productId: number, name: string, pending: number, withSeller = 0) => ({
+  productId, name, variantLabel: null, familyId: 1, x: productId / 10, y: 0.5, tag: "", v: "1",
+  pending, withSeller, toOrder: Math.max(0, pending - withSeller),
+})
+
+function panelBoard(over: Partial<BoardPhoto>): BoardPhoto {
+  return {
+    photo: { id: 1, store: "MUJI", label: "chat", width: 10, height: 10, forPricing: false } as BoardPhoto["photo"],
+    marks: [], warnings: [], openSent: [], toOrderTotal: 0, tied: 0, ...over,
+  }
+}
+
+const brief = (rows: ReturnType<typeof panelRows>["rows"]) =>
+  rows.map((r) => [r.name, r.toBuy, r.sent, r.typed, r.onPhoto, r.unplaced])
+
+test("with nothing submitted, each product on the photo is a row with what is to buy", () => {
+  const panel = panelRows(panelBoard({ marks: [panelMark(1, "Red", 3), panelMark(2, "Blue", 0)] }))
+  assert.equal(panel.order, null)
+  assert.deepEqual(brief(panel.rows), [
+    ["Red", 3, null, null, true, false],
+    ["Blue", 0, null, null, true, false],
+  ])
+})
+
+test("a submitted picture puts what was sent on the rows it asked for", () => {
+  const panel = panelRows(panelBoard({
+    marks: [panelMark(1, "Red", 4, 3), panelMark(2, "Blue", 2)],
+    openSent: [{ id: 7, sentAt: "2026-12-30 14:05:00", lines: [{ productId: 1, name: "Red", qtySent: 3 }] }],
+  }))
+  assert.equal(panel.order?.id, 7)
+  assert.equal(panel.waiting, 1)
+  assert.deepEqual(brief(panel.rows), [
+    ["Red", 1, 3, 3, true, false],
+    ["Blue", 2, null, null, true, false],
+  ])
+})
+
+test("what was bought on the list meanwhile is not offered as the seller's answer", () => {
+  // 3 were sent, 2 of them were then marked Purchased on the list: only 1 is still to buy.
+  const panel = panelRows(panelBoard({
+    marks: [panelMark(1, "Red", 1, 1)],
+    openSent: [{ id: 7, sentAt: "", lines: [{ productId: 1, name: "Red", qtySent: 3 }] }],
+  }))
+  assert.deepEqual(brief(panel.rows), [["Red", 0, 3, 1, true, false]])
+})
+
+test("a product sent and then taken off the photo can still be answered", () => {
+  const panel = panelRows(panelBoard({
+    marks: [panelMark(1, "Red", 3, 3)],
+    openSent: [{ id: 7, sentAt: "", lines: [{ productId: 1, name: "Red", qtySent: 3 }, { productId: 9, name: "Gone", qtySent: 2 }] }],
+  }))
+  assert.deepEqual(brief(panel.rows), [
+    ["Red", 0, 3, 3, true, false],
+    ["Gone", 0, 2, 2, false, false],
+  ])
+})
+
+test("a product ordered but on no photo is a row of its own, to be placed", () => {
+  const panel = panelRows(panelBoard({
+    marks: [panelMark(1, "Red", 3)],
+    warnings: [{ productId: 5, name: "Grey", pending: 2 }],
+  }))
+  assert.deepEqual(brief(panel.rows), [
+    ["Red", 3, null, null, true, false],
+    ["Grey", 2, null, null, false, true],
+  ])
+})
+
+test("sent, taken off the photo and ordered again: one row, not two", () => {
+  const panel = panelRows(panelBoard({
+    marks: [],
+    warnings: [{ productId: 9, name: "Gone", pending: 5 }],
+    openSent: [{ id: 7, sentAt: "", lines: [{ productId: 9, name: "Gone", qtySent: 2 }] }],
+  }))
+  assert.deepEqual(brief(panel.rows), [["Gone", 3, 2, 2, false, true]])
+})
+
+test("of two pictures waiting, the older is answered first", () => {
+  const panel = panelRows(panelBoard({
+    marks: [panelMark(1, "Red", 5, 5)],
+    openSent: [
+      { id: 7, sentAt: "", lines: [{ productId: 1, name: "Red", qtySent: 3 }] },
+      { id: 8, sentAt: "", lines: [{ productId: 1, name: "Red", qtySent: 2 }] },
+    ],
+  }))
+  assert.equal(panel.order?.id, 7)
+  assert.equal(panel.waiting, 2)
+  assert.deepEqual(brief(panel.rows), [["Red", 0, 3, 3, true, false]])
 })

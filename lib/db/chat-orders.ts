@@ -16,7 +16,7 @@ export class NothingToSendError extends Error {
 
 export class AlreadyAnsweredError extends Error {
   constructor() {
-    super("The seller's answer to this order is already saved.")
+    super("This submitted order is already marked Purchased.")
   }
 }
 
