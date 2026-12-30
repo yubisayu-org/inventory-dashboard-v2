@@ -71,7 +71,10 @@ export default function ChatOrderTab({ event, onEventChange, search, onSearchCha
   // on a photo of five bags, of a bag nobody has ordered, would take the photo away from
   // under her with four still to mark.
   const [kept, setKept] = useState<ReadonlySet<number>>(new Set())
-  const stays = (p: BoardPhoto) => needsHer(p) || kept.has(p.photo.id)
+  // With no trip chosen nothing has a number, so "needs her" would hide every photo she has
+  // marked. Those stay listed, as they always were; only a photo that waits for its price
+  // on the Products page is left out.
+  const stays = (p: BoardPhoto) => needsHer(p) || kept.has(p.photo.id) || (!event && p.marks.length > 0)
   const rest = photos ? photos.filter((p) => !stays(p)).length : 0
   // A search looks through every photo, the hidden ones too: she is looking for one thing,
   // and "not found" must mean it is on no photo, not that it is on one with nothing to buy.
