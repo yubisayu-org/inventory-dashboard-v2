@@ -8,7 +8,7 @@ import { fetchJson } from "@/lib/api-fetch"
 import { groupBoard, needsHer, searchBoard, spotTotals, type BoardPhoto } from "@/lib/chat-order-math"
 import { coverPoint } from "@/lib/photo-tap"
 import AddPhotosSheet from "./AddPhotosSheet"
-import { ShareButton } from "./OrderControls"
+import { SentAllButton, ShareButton } from "./OrderControls"
 import PhotoSheet from "./PhotoSheet"
 import SpotBadge from "./SpotBadge"
 
@@ -114,6 +114,7 @@ export default function ChatOrderTab({ event, onEventChange, search, onSearchCha
             event={event}
             how="save"
             variant="secondary"
+            onSentAll={() => void load()}
             label={`Save the ${foundToSave.length === 1 ? "picture" : `${foundToSave.length} pictures`} found`}
             className="shrink-0 h-11 md:h-[38px] px-3 font-normal"
           >
@@ -171,6 +172,18 @@ export default function ChatOrderTab({ event, onEventChange, search, onSearchCha
                     >
                       <DownloadIcon />
                     </ShareButton>
+                  )}
+                  {/* On the row, not among the saved pictures: it lands right under them, and it
+                      is still here when she is back from the chat app and the phone has
+                      dropped this page. What she saved is remembered, the pictures on the
+                      page are not. */}
+                  {event && (
+                    <SentAllButton
+                      photoIds={own.map((p) => p.photo.id)}
+                      event={event}
+                      onSent={() => void load()}
+                      className="shrink-0"
+                    />
                   )}
                 </div>
                 {/* Small, because a trip has hundreds of them: three across on a phone, six
