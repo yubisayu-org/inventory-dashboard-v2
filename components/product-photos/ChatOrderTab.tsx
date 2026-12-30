@@ -8,7 +8,7 @@ import { fetchJson } from "@/lib/api-fetch"
 import { groupBoard, needsHer, searchBoard, spotTotals, type BoardPhoto } from "@/lib/chat-order-math"
 import { coverPoint } from "@/lib/photo-tap"
 import AddPhotosSheet from "./AddPhotosSheet"
-import { ShareButton } from "./OrderControls"
+import { SentAllButton, ShareButton } from "./OrderControls"
 import PhotoSheet from "./PhotoSheet"
 import SpotBadge from "./SpotBadge"
 
@@ -114,6 +114,7 @@ export default function ChatOrderTab({ event, onEventChange, search, onSearchCha
             event={event}
             how="save"
             variant="secondary"
+            onSentAll={() => void load()}
             label={`Save the ${foundToSave.length === 1 ? "picture" : `${foundToSave.length} pictures`} found`}
             className="shrink-0 h-11 md:h-[38px] px-3 font-normal"
           >
@@ -166,11 +167,23 @@ export default function ChatOrderTab({ event, onEventChange, search, onSearchCha
                       event={event}
                       how="save"
                       variant="secondary"
+                      onSentAll={() => void load()}
                       label={`Save the ${toShare.length} pictures of ${store}`}
                       className="shrink-0 px-3"
                     >
                       <DownloadIcon />
                     </ShareButton>
+                  )}
+                  {/* Here as well as under the saved pictures: she goes to the chat app to
+                      send them, and the phone may have dropped this page by the time she is
+                      back. What she saved is remembered, the pictures on the page are not. */}
+                  {event && (
+                    <SentAllButton
+                      photoIds={own.map((p) => p.photo.id)}
+                      event={event}
+                      onSent={() => void load()}
+                      className="shrink-0"
+                    />
                   )}
                 </div>
                 {/* Small, because a trip has hundreds of them: three across on a phone, six

@@ -65,6 +65,85 @@ function useShared(photoId: number, event: string): Shown | undefined {
   return useSyncExternalStore(subscribe, () => sharedMap().get(sharedKey(photoId, event)), () => undefined)
 }
 
+/** A picture that was drawn with no numbers asked the seller for nothing. */
+const asksForSomething = (shown: Shown | undefined) =>
+  shown !== undefined && (shown === null || Object.keys(shown).length > 0)
+
+/** Of these photos, the ones whose picture was shared or saved and is not marked sent yet. */
+function useWaitingSent(photoIds: number[], event: string): number[] {
+  // As text, because the store is asked on every render and must answer the same thing
+  // until something changes.
+  const waiting = useSyncExternalStore(
+    subscribe,
+    () => photoIds.filter((id) => asksForSomething(sharedMap().get(sharedKey(id, event)))).join(","),
+    () => "",
+  )
+  return waiting ? waiting.split(",").map(Number) : []
+}
+
+// ─── Sent to seller, for many photos at once ────────────────────────────────
+
+/**
+ * Marks as sent every one of these photos whose picture she has shared or saved, in one
+ * press: with sixteen pictures of a store saved, opening sixteen photos to say so is a chore.
+ * Shows nothing while none of them is waiting to be marked.
+ *
+ * One after the other, not all at once: each is its own order, and one that cannot be
+ * recorded must not take the others with it. What could not be recorded stays waiting, so
+ * the same button tries those again.
+ */
+export function SentAllButton({ photoIds, event, onSent, className = "" }: {
+  photoIds: number[]
+  event: string
+  onSent: () => void
+  className?: string
+}) {
+  const waiting = useWaitingSent(photoIds, event)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function send() {
+    setBusy(true)
+    setError(null)
+    let failed = 0
+    let why = ""
+    for (const id of waiting) {
+      const shown = sharedMap().get(sharedKey(id, event))
+      try {
+        await fetchJson(`/api/product-photos/${id}/sent`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          // The picture's own numbers, since more may have been ordered after it was drawn.
+          body: JSON.stringify({ event, ...(shown && { shown }) }),
+        })
+        forgetShared(id, event)
+      } catch (err) {
+        // Nothing left to send (bought, or marked from the photo itself), or the photo is
+        // gone: the picture is spent, and trying again would say the same.
+        if (err instanceof HttpError && (err.status === 400 || err.status === 404)) forgetShared(id, event)
+        else { failed++; why = messageOf(err) }
+      }
+    }
+    if (failed > 0) {
+      setError(`${failed} of ${waiting.length} could not be recorded: ${why}. Press again to try ${failed === 1 ? "it" : "them"} again.`)
+    }
+    setBusy(false)
+    onSent()
+  }
+
+  if (waiting.length === 0 && !error) return null
+  return (
+    <>
+      {waiting.length > 0 && (
+        <Button variant="secondary" disabled={busy} onClick={send} className={`${buttonCls} ${className}`}>
+          {busy ? "Saving…" : `Sent to seller${waiting.length > 1 ? ` (${waiting.length})` : ""}`}
+        </Button>
+      )}
+      {error && <p role="alert" className="basis-full text-sm text-red-700 break-words">{error}</p>}
+    </>
+  )
+}
+
 // ─── Share ──────────────────────────────────────────────────────────────────
 
 /**
@@ -77,10 +156,14 @@ function useShared(photoId: number, event: string): Shown | undefined {
  * `label`: for a button that shows a picture and no words. It is what the button is called,
  * and while the pictures are drawn the button turns a wheel in place of "Preparing…".
  *
+ * `onSentAll`: given where the photos have no Sent to seller of their own beside the button
+ * (a store's row, the bar). Below the pictures there is then one Sent to seller for all of
+ * them; it is called when that has been pressed, to load the list again.
+ *
  * Belongs in a row that wraps: what it shows below the button takes the full width.
  * `beforeShare` is waited for before anything is drawn; if it rejects, nothing is shared.
  */
-export function ShareButton({ photoIds, event, beforeShare, how = "share", variant, label, className = "", children }: {
+export function ShareButton({ photoIds, event, beforeShare, how = "share", variant, label, className = "", onSentAll, children }: {
   photoIds: number[]
   event: string
   beforeShare?: () => Promise<void>
@@ -88,6 +171,7 @@ export function ShareButton({ photoIds, event, beforeShare, how = "share", varia
   variant?: "primary" | "secondary"
   label?: string
   className?: string
+  onSentAll?: () => void
   children: React.ReactNode
 }) {
   const [busy, setBusy] = useState(false)
@@ -155,6 +239,12 @@ export function ShareButton({ photoIds, event, beforeShare, how = "share", varia
               </a>
             </div>
           ))}
+          {onSentAll && (
+            // At the foot: she saves the pictures going down, and says so when she is done.
+            <div className="flex flex-wrap items-center gap-2">
+              <SentAllButton photoIds={photoIds} event={event} onSent={onSentAll} />
+            </div>
+          )}
         </div>
       )}
     </>
@@ -278,7 +368,7 @@ export default function OrderControls({ board, event, beforeShare, onChanged }: 
 
   // A picture that was drawn with no numbers asked the seller for nothing, whatever has been
   // ordered since.
-  const canSend = shown !== undefined && (shown === null || Object.keys(shown).length > 0)
+  const canSend = asksForSomething(shown)
 
   async function markSent() {
     setSending(true)
