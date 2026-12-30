@@ -1,5 +1,6 @@
 import postgres from "postgres"
 import { instrument } from "./db-instrument"
+import { connectionLifetime } from "./db-gate"
 
 const connectionString = process.env.DATABASE_URL!
 
@@ -31,7 +32,9 @@ const sql = globalForDb.__dbPool ?? postgres(connectionString, {
   // connection-churn calls and real egress. Longer idle = far fewer
   // reopen→reauth→reintrospect cycles.
   idle_timeout: 300,
-  max_lifetime: 60 * 30,
+  // A length of its own for each connection: see connectionLifetime. The driver takes a
+  // function here, though its types only say a number.
+  max_lifetime: connectionLifetime as unknown as number,
   connect_timeout: 10,
   ssl: isLocalDb ? false : "require",
   // Supabase's transaction-mode pooler (port 6543) reuses connections across
