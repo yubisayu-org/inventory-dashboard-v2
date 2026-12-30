@@ -116,6 +116,69 @@ export function overtaken(order: OpenSent, marks: { productId: number; pending: 
   return order.lines.some((line) => line.qtySent > (pending.get(line.productId) ?? 0))
 }
 
+/** One line of the opened photo's list: a product, what is to buy of it, and what was submitted. */
+export interface PanelRow {
+  productId: number
+  name: string
+  /** Its mark, or null for a product that is not on this photo. */
+  mark: BoardMark | null
+  onPhoto: boolean
+  /** Ordered, of this photo's family, and on no photo at all: no seller would be asked for it. */
+  unplaced: boolean
+  /** What the next picture would ask for. */
+  toBuy: number
+  /** What the submitted picture being answered asked for, or null when it did not ask for this. */
+  sent: number | null
+  /** What to offer as the seller's answer: all that was sent, less what was bought elsewhere since. */
+  typed: number | null
+}
+
+/**
+ * The opened photo as one list, so that a product is written once: its marks, then what a
+ * submitted picture asked for that is no longer on the photo (it must still be answered),
+ * then what is ordered and on no photo yet.
+ *
+ * `order`: the submitted picture being answered, the oldest when several wait, since each is
+ * answered on its own. `waiting`: how many wait.
+ */
+export function panelRows(board: BoardPhoto): { rows: PanelRow[]; order: OpenSent | null; waiting: number } {
+  const order = board.openSent[0] ?? null
+  const sent = new Map((order?.lines ?? []).map((line) => [line.productId, line]))
+  const unplaced = new Map(board.warnings.map((w) => [w.productId, w]))
+
+  const rows: PanelRow[] = board.marks.map((mark) => {
+    const qty = sent.get(mark.productId)?.qtySent ?? null
+    return {
+      productId: mark.productId, name: mark.name, mark, onPhoto: true, unplaced: false,
+      toBuy: mark.toOrder,
+      sent: qty,
+      // More than is still to buy would be turned down: the rest was bought on the list.
+      typed: qty === null ? null : Math.min(qty, mark.pending),
+    }
+  })
+  const listed = new Set(rows.map((r) => r.productId))
+
+  for (const line of order?.lines ?? []) {
+    if (listed.has(line.productId)) continue
+    const warning = unplaced.get(line.productId)
+    rows.push({
+      productId: line.productId, name: line.name, mark: null, onPhoto: false, unplaced: warning !== undefined,
+      toBuy: warning ? Math.max(0, warning.pending - line.qtySent) : 0,
+      sent: line.qtySent,
+      typed: warning ? Math.min(line.qtySent, warning.pending) : line.qtySent,
+    })
+    listed.add(line.productId)
+  }
+  for (const warning of board.warnings) {
+    if (listed.has(warning.productId)) continue
+    rows.push({
+      productId: warning.productId, name: warning.name, mark: null, onPhoto: false, unplaced: true,
+      toBuy: warning.pending, sent: null, typed: null,
+    })
+  }
+  return { rows, order, waiting: board.openSent.length }
+}
+
 const MAX_ID = 2_147_483_647
 
 /** What a shared picture asked for, by product id, or null when it cannot be read as that. */

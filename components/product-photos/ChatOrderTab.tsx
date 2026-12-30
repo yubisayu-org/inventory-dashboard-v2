@@ -295,7 +295,7 @@ function PhotoCard({ board, event, onOpen }: {
           {toOrderTotal} to buy
         </p>
       )}
-      {openSent.length > 0 && <p className="text-xs font-medium text-brand">With seller</p>}
+      {openSent.length > 0 && <p className="text-xs font-medium text-brand">Submitted</p>}
       {unplaced > 0 && <p className="text-xs text-amber-700">{unplaced} pcs not on a photo</p>}
       {photo.label === "store" && <p className="text-xs text-muted">In Store Order</p>}
     </article>
