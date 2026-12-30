@@ -50,7 +50,6 @@ export default function ChatOrderTab({ event, onEventChange, search, onSearchCha
 
   const photos = loaded?.event === event ? loaded.photos : null
   const found = photos ? searchBoard(photos, search) : null
-  const searching = search.trim() !== ""
 
   return (
     <>
@@ -96,11 +95,6 @@ export default function ChatOrderTab({ event, onEventChange, search, onSearchCha
         </p>
       ) : (
         <div className="flex flex-col gap-6">
-          {searching && (
-            <p role="status" className="-mb-3 text-sm text-muted">
-              {found.length} of {photos.length} photo{photos.length === 1 ? "" : "s"} match.
-            </p>
-          )}
           {groupBoard(found).map(({ store, photos: own }) => {
             // A photo that is here only for its open order is bought from the list, not shared.
             const toShare = own.filter((p) => p.photo.label === "chat" && p.toOrderTotal > 0).map((p) => p.photo.id)
