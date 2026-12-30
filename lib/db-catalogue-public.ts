@@ -1,5 +1,6 @@
 import postgres from "postgres"
 import { instrument } from "./db-instrument"
+import { connectionLifetime } from "./db-gate"
 
 // Dedicated connection for the PUBLIC, no-login catalogue endpoints
 // (app/api/public/catalogue/*). Uses the `catalogue_public` role, which enforces
@@ -35,7 +36,9 @@ const catalogueSql = postgres(connectionString, {
   // left at three while the customer site grew on top of it.
   max: 12,
   idle_timeout: 300,
-  max_lifetime: 60 * 30,
+  // A length of its own for each connection: see connectionLifetime. The driver takes a
+  // function here, though its types only say a number.
+  max_lifetime: connectionLifetime as unknown as number,
   connect_timeout: 10,
   ssl: isLocalDb ? false : "require",
   prepare: false,

@@ -32,8 +32,11 @@ function reader(each: (type: string) => void, startup: boolean) {
   }
 }
 
-/** A relay to the database that counts the queries written behind an unanswered one. */
-async function relay() {
+/**
+ * A relay to the database that counts the queries written behind an unanswered one.
+ * `delay`: how late, in ms, each answer from the database reaches the driver.
+ */
+async function relay(delay = 0) {
   const seen = { queries: 0, pipelined: 0 }
   const sockets = new Set<net.Socket>()
   const server = net.createServer((client) => {
@@ -58,7 +61,11 @@ async function relay() {
       else signedIn = true
     }, false)
     client.on("data", (chunk) => { fromClient(chunk); database.write(chunk) })
-    database.on("data", (chunk) => { fromDatabase(chunk); client.write(chunk) })
+    database.on("data", (chunk) => {
+      fromDatabase(chunk)
+      if (delay === 0) client.write(chunk)
+      else setTimeout(() => { if (!client.destroyed) client.write(chunk) }, delay)
+    })
     const close = () => { client.destroy(); database.destroy() }
     client.on("close", close).on("error", close)
     database.on("close", close).on("error", close)
@@ -81,8 +88,8 @@ after(async () => {
   for (const each of relays) each.close()
 })
 
-async function pool(max: number) {
-  const between = await relay()
+async function pool(max: number, delay = 0) {
+  const between = await relay(delay)
   // The types are not looked up, so that the only queries on the wire are the ones asked here.
   const raw = postgres(between.url, { max, prepare: false, ssl: false, fetch_types: false, onnotice: () => {} })
   relays.push(between)
@@ -135,4 +142,25 @@ test("a query that fails gives its place back", async () => {
   for (let i = 0; i < 5; i++) await assert.rejects(sql`SELECT 1 / ${0}::int`)
   const [row] = await sql`SELECT ${1}::int AS n`
   assert.equal(row.n, 1)
+})
+
+test("a query given up on while its connection is signing in does not cost the pool that connection", async () => {
+  // Every answer from the database comes 400 ms late, so signing in alone takes longer than
+  // the 300 ms these queries are given. Five connections, three queries at a time.
+  const { raw } = await pool(5, 400)
+  const hasty = instrument(raw, "hasty", { ceilingMs: 300 })
+  const patient = instrument(raw, "patient", { ceilingMs: 0 })
+  const givenUp = (e: { code?: string }) => e.code === "57014"
+
+  // Two rounds, which between them start every connection the pool has.
+  await Promise.all([1, 2, 3].map((n) => assert.rejects(hasty`SELECT ${n}::int AS n`, givenUp)))
+  await Promise.allSettled([4, 5].map((n) => hasty`SELECT ${n}::int AS n`))
+
+  // The pool still answers. Had the driver been told to cancel those queries, it would have
+  // dropped each one as its connection opened and never used that connection again.
+  const answer = await Promise.race([
+    patient`SELECT ${6}::int AS n`.then(([row]) => row.n as number),
+    new Promise<string>((resolve) => setTimeout(() => resolve("no answer"), 8000).unref()),
+  ])
+  assert.equal(answer, 6)
 })

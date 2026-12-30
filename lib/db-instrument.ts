@@ -76,6 +76,8 @@ function track(query: unknown, label: string, ceilingMs: number, door: Gate | nu
     reject?: (x: unknown) => unknown
     cancel?: () => unknown
     strings?: readonly string[]
+    /** The connection it was written to: set by the driver when it writes the query. */
+    state?: unknown
   }
   if (typeof q.handle !== "function" || typeof q.resolve !== "function") return query
 
@@ -86,6 +88,8 @@ function track(query: unknown, label: string, ceilingMs: number, door: Gate | nu
   let asked = false
   // Gives the query's place at the gate back. Set while it waits there or holds one.
   let leave: (() => void) | undefined
+  // Whether the driver has been given the query. Until then it is only waiting at the gate.
+  let handed = false
   const bucket = stats.getStore()
 
   const handle = q.handle.bind(q)
@@ -114,13 +118,29 @@ function track(query: unknown, label: string, ceilingMs: number, door: Gate | nu
         ceiling = setTimeout(() => {
           const where = door ? ` (${door.count().inside} of ${door.limit} at once, ${door.count().waiting} waiting)` : ""
           console.error(`[query-ceiling] ${label} gave up after ${ceilingMs}ms${where} — ${sqlText(q.strings)}`)
-          // A query that was never sent is rejected by the driver in this call, through
-          // `q.reject` below, and so leaves the gate. One that is on a connection is not:
-          // it keeps its place until the driver hears back or the connection closes,
-          // because until then the connection it is on can run nothing else. Giving its
-          // place away would hand the driver a query it has no free connection for, which
-          // is the very thing the gate is there to prevent.
-          try { q.cancel?.() } catch { /* best effort */ }
+          if (!door) {
+            // No gate: as it was before there was one.
+            try { q.cancel?.() } catch { /* best effort */ }
+          } else if (!handed) {
+            // Still waiting at the gate, so the driver has never seen it: it leaves the
+            // line and that is the end of it.
+            leave?.()
+            leave = undefined
+          } else if (q.state) {
+            // On a connection. The database is asked to stop, and the query keeps its
+            // place until the driver hears back or the connection closes, because until
+            // then that connection can run nothing else. Giving the place away would hand
+            // the driver a query it has no free connection for, which is the very thing
+            // the gate is there to prevent.
+            try { q.cancel?.() } catch { /* best effort */ }
+          } else {
+            // With the driver but not yet written: its connection is still signing in.
+            // It is NOT cancelled. The driver, handed a cancelled query by a connection
+            // that has just opened, drops the query and never frees the connection, which
+            // is then lost until its lifetime ends. So the query is left to run when the
+            // connection opens, with nobody waiting for the answer, and keeps its place
+            // until then. She has been told there was no answer, which was true.
+          }
           finish()
           reject(Object.assign(
             new Error(`canceling statement: no answer after ${ceilingMs}ms`),
@@ -130,8 +150,8 @@ function track(query: unknown, label: string, ceilingMs: number, door: Gate | nu
         ceiling.unref()
       }
       // With room at the gate this runs here and now, as it did before there was one.
-      if (door) leave = door.enter(() => { void handle() })
-      else void handle()
+      if (door) leave = door.enter(() => { handed = true; void handle() })
+      else { handed = true; void handle() }
     }
   }
 

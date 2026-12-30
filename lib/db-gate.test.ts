@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { gate, gateLimit } from "./db-gate"
+import { connectionLifetime, gate, gateLimit } from "./db-gate"
 
 test("up to the limit go in at once, the rest wait their turn in order", () => {
   const door = gate(2)
@@ -53,6 +53,12 @@ test("never more inside than the limit, however they come and go", () => {
   }
   assert.equal(most, 3)
   assert.equal(door.count().inside, 3)
+})
+
+test("no two connections are given the same lifetime, and all are near half an hour", () => {
+  const lengths = Array.from({ length: 20 }, connectionLifetime)
+  assert.equal(new Set(lengths).size, 20)
+  for (const seconds of lengths) assert.ok(seconds >= 25 * 60 && seconds <= 35 * 60, `${seconds}`)
 })
 
 test("a pool keeps two connections spare, and a pool of one is still used", () => {

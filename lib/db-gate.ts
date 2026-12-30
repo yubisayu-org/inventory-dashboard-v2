@@ -73,3 +73,16 @@ export function gate(limit: number): Gate {
 export function gateLimit(max: number): number {
   return Math.max(1, max - 2)
 }
+
+/**
+ * How long a connection is kept, in seconds: a different length for each, 25 to 35 minutes.
+ *
+ * Given to the driver as `max_lifetime`, which asks it once for every connection it opens.
+ * With one fixed length, connections opened in the same moment also end in the same moment,
+ * and a connection that is ending is free of its query a moment before it can be used again.
+ * Three of those at once are more than the gate's two spare connections cover. Spread out,
+ * they end one at a time.
+ */
+export function connectionLifetime(): number {
+  return 60 * (25 + Math.random() * 10)
+}
