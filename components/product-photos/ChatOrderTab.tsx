@@ -5,7 +5,7 @@ import Button from "@/components/Button"
 import ShoppingListBar, { type ShoppingView } from "@/components/ShoppingListBar"
 import { useSheetOptions } from "@/hooks/useSheetOptions"
 import { fetchJson } from "@/lib/api-fetch"
-import { groupBoard, searchBoard, spotTotals, type BoardPhoto } from "@/lib/chat-order-math"
+import { groupBoard, needsHer, searchBoard, spotTotals, type BoardPhoto } from "@/lib/chat-order-math"
 import { coverPoint } from "@/lib/photo-tap"
 import AddPhotosSheet from "./AddPhotosSheet"
 import { ShareButton } from "./OrderControls"
@@ -62,10 +62,32 @@ export default function ChatOrderTab({ event, onEventChange, search, onSearchCha
   }, [load])
 
   const photos = loaded?.event === event ? loaded.photos : null
+  // Only the photos that need her are listed: a trip has hundreds, and most of them show
+  // bags nobody has ordered. The rest are one press away, and hidden again on every visit.
+  // Asked for one trip: another trip's photos start hidden again.
+  const [shownFor, setShownFor] = useState<string | null>(null)
+  const showAll = shownFor === event
+  // A photo she has opened stays listed until she leaves the page. Otherwise the first mark
+  // on a photo of five bags, of a bag nobody has ordered, would take the photo away from
+  // under her with four still to mark.
+  const [kept, setKept] = useState<ReadonlySet<number>>(new Set())
+  // With no trip chosen nothing has a number, so "needs her" would hide every photo she has
+  // marked. Those stay listed, as they always were; only a photo that waits for its price
+  // on the Products page is left out.
+  const stays = (p: BoardPhoto) => needsHer(p) || kept.has(p.photo.id) || (!event && p.marks.length > 0)
+  const rest = photos ? photos.filter((p) => !stays(p)).length : 0
+  // A search looks through every photo, the hidden ones too: she is looking for one thing,
+  // and "not found" must mean it is on no photo, not that it is on one with nothing to buy.
+  const searching = search.trim() !== ""
   const found = photos ? searchBoard(photos, search) : null
+  const listed = !photos ? null : searching ? found : showAll ? photos : photos.filter(stays)
   // What a search found, in every store, that has something to order on it. Only while she
   // is searching: without a search that is every photo of the trip, drawn in one go.
-  const foundToSave = search.trim() && found ? found.filter(toBeOrdered).map((p) => p.photo.id) : []
+  const foundToSave = searching && found ? found.filter(toBeOrdered).map((p) => p.photo.id) : []
+  function open(id: number) {
+    setKept((current) => new Set(current).add(id))
+    setOpenId(id)
+  }
 
   return (
     <>
@@ -115,19 +137,24 @@ export default function ChatOrderTab({ event, onEventChange, search, onSearchCha
         </div>
       )}
 
-      {photos === null || found === null ? (
+      {photos === null || listed === null ? (
         !error && <p className="text-sm text-faint">Loading…</p>
       ) : photos.length === 0 ? (
         <p className="rounded-xl border border-cream-border bg-white px-4 py-8 text-center text-sm text-faint">
           No photos yet.
         </p>
-      ) : found.length === 0 ? (
+      ) : searching && listed.length === 0 ? (
         <p className="rounded-xl border border-cream-border bg-white px-4 py-8 text-center text-sm text-faint">
           No photo carries “{search.trim()}”. A product is found once it is marked on a photo.
         </p>
       ) : (
         <div className="flex flex-col gap-6">
-          {groupBoard(found).map(({ store, photos: own }) => {
+          {listed.length === 0 && (
+            <p className="rounded-xl border border-cream-border bg-white px-4 py-8 text-center text-sm text-faint">
+              {event ? "Nothing to order on this trip." : "No photos waiting to be marked."}
+            </p>
+          )}
+          {groupBoard(listed).map(({ store, photos: own }) => {
             const toShare = own.filter(toBeOrdered).map((p) => p.photo.id)
             return (
               <section key={store} aria-label={store}>
@@ -154,13 +181,25 @@ export default function ChatOrderTab({ event, onEventChange, search, onSearchCha
                       key={board.photo.id}
                       board={board}
                       event={event}
-                      onOpen={() => setOpenId(board.photo.id)}
+                      onOpen={() => open(board.photo.id)}
                     />
                   ))}
                 </div>
               </section>
             )
           })}
+          {!searching && rest > 0 && (
+            <button
+              type="button"
+              aria-expanded={showAll}
+              onClick={() => setShownFor(showAll ? null : event)}
+              className="self-start min-h-11 md:min-h-0 text-sm text-brand hover:underline"
+            >
+              {showAll
+                ? "Hide the photos with nothing to buy"
+                : `Show ${rest} ${rest === 1 ? "photo" : "photos"} with nothing to buy`}
+            </button>
+          )}
         </div>
       )}
 

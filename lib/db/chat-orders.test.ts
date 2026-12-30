@@ -499,6 +499,92 @@ test("the family's unmarked colours are suggested", async () => {
   assert.deepEqual(await familySuggestions(bag.photoId, { event: OTHER_EVENT, onlyToBuy: true }), [])
 })
 
+/** A plain product in no family, as one is when it has just been priced on a photo. */
+async function makePlain(unit: number): Promise<{ id: number; name: string }> {
+  const name = `${TAG} plain ${made++}`
+  const [p] = await sql<{ id: number }[]>`
+    INSERT INTO products (name, store, price) VALUES (${name}, 'MUJI', 1000) RETURNING id`
+  if (unit > 0) await order(p.id, unit)
+  return { id: p.id, name }
+}
+
+const makePricingPhoto = () =>
+  createPhoto({
+    store: "MUJI", label: "chat", imagePath: `${TAG}/full.jpg`, thumbPath: `${TAG}/thumb.jpg`,
+    width: 1600, height: 1200, createdBy: TAG, forPricing: true,
+  })
+
+const tie = (photoId: number, productId: number) =>
+  sql`INSERT INTO product_photo_products (photo_id, product_id) VALUES (${photoId}, ${productId})`
+
+test("an order on a bag that was just priced brings its photo a warning, though it has no family", async () => {
+  const photo = await makePricingPhoto()
+  const plain = await makePlain(3)
+  await tie(photo.id, plain.id)
+
+  const before = await boardOf(photo.id)
+  assert.equal(before.photo.forPricing, true)
+  assert.equal(before.tied, 1)
+  assert.deepEqual(before.marks, [])
+  assert.deepEqual(before.warnings, [{ productId: plain.id, name: plain.name, pending: 3 }])
+
+  // Another photo is not warned about it: not one priced with nothing tied, and not one
+  // whose marked product has no family either.
+  const empty = await makePricingPhoto()
+  assert.deepEqual((await boardOf(empty.id)).warnings, [])
+  assert.equal((await boardOf(empty.id)).tied, 0)
+  const other = await makePhoto()
+  await setMark({ photoId: other.id, productId: (await makePlain(0)).id, x: 0.5, y: 0.5 })
+  assert.deepEqual((await boardOf(other.id)).warnings, [])
+
+  // Nothing is ordered on another trip, or with no trip chosen.
+  assert.deepEqual((await boardOf(photo.id, OTHER_EVENT)).warnings, [])
+  assert.deepEqual((await boardOf(photo.id, "")).warnings, [])
+
+  // Placed, it is a number and no longer a warning.
+  await setMark({ photoId: photo.id, productId: plain.id, x: 0.5, y: 0.5 })
+  const after = await boardOf(photo.id)
+  assert.deepEqual(after.warnings, [])
+  assert.equal(after.toOrderTotal, 3)
+})
+
+test("a colour made for a priced bag brings the priced photo a warning", async () => {
+  const name = `${TAG} bag ${made++}`
+  const [family] = await sql<{ id: number }[]>`
+    INSERT INTO product_families (name, store) VALUES (${name}, 'MUJI') RETURNING id`
+  const [plain] = await sql<{ id: number }[]>`
+    INSERT INTO products (name, store, price, family_id) VALUES (${name}, 'MUJI', 1000, ${family.id}) RETURNING id`
+  const [red] = await sql<{ id: number }[]>`
+    INSERT INTO products (name, store, price, family_id, variant_label)
+    VALUES (${`${name} - Red`}, 'MUJI', 1000, ${family.id}, 'Red') RETURNING id`
+  await order(red.id, 2)
+  const photo = await makePricingPhoto()
+  await tie(photo.id, plain.id)
+
+  assert.deepEqual((await boardOf(photo.id)).warnings, [{ productId: red.id, name: `${name} - Red`, pending: 2 }])
+
+  // The opened photo offers the tied bag and its colours to place; only those to buy unless asked.
+  assert.deepEqual(await familySuggestions(photo.id), [
+    { id: plain.id, name, variantLabel: null },
+    { id: red.id, name: `${name} - Red`, variantLabel: "Red" },
+  ])
+  assert.deepEqual(await familySuggestions(photo.id, { event: EVENT, onlyToBuy: true }), [
+    { id: red.id, name: `${name} - Red`, variantLabel: "Red" },
+  ])
+  await setMark({ photoId: photo.id, productId: red.id, x: 0.3, y: 0.5 })
+  assert.deepEqual(await familySuggestions(photo.id), [{ id: plain.id, name, variantLabel: null }])
+})
+
+test("a bag priced on a photo is offered there by itself, family or none", async () => {
+  const photo = await makePricingPhoto()
+  const plain = await makePlain(1)
+  await tie(photo.id, plain.id)
+  const offered = [{ id: plain.id, name: plain.name, variantLabel: null }]
+  assert.deepEqual(await familySuggestions(photo.id), offered)
+  assert.deepEqual(await familySuggestions(photo.id, { event: EVENT, onlyToBuy: true }), offered)
+  assert.deepEqual(await familySuggestions(photo.id, { event: OTHER_EVENT, onlyToBuy: true }), [])
+})
+
 test("a photo's search lists first what is ordered and not on a photo yet", async () => {
   const { searchProductsToMark } = await import("./product-photos")
   const stamp = `${process.hrtime.bigint()}`

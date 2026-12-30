@@ -17,9 +17,12 @@ type Picked = { file: File; error: string | null }
  *
  * `onAdded` is called after each run with the photos that made it. The sheet closes itself
  * once nothing is left to retry, so `onAdded` should not close it.
+ *
+ * `forPricing`: they are added on the Products page, to wait there for their price.
  */
-export default function AddPhotosSheet({ label, onAdded, onClose }: {
+export default function AddPhotosSheet({ label, forPricing = false, onAdded, onClose }: {
   label: PhotoLabel
+  forPricing?: boolean
   onAdded: (photos: PhotoInfo[]) => void
   onClose: () => void
 }) {
@@ -51,7 +54,7 @@ export default function AddPhotosSheet({ label, onAdded, onClose }: {
     for (const [i, { file }] of picked.entries()) {
       setSending(i + 1)
       try {
-        added.push(await uploadPhoto(file, label, { store: store.trim() }))
+        added.push(await uploadPhoto(file, label, { store: store.trim() }, { forPricing }))
       } catch (err) {
         left.push({ file, error: err instanceof Error ? err.message : "Failed to add the photo" })
       }
@@ -80,7 +83,9 @@ export default function AddPhotosSheet({ label, onAdded, onClose }: {
       >
         <div className="px-5 py-4 border-b border-cream-border">
           <h3 className="text-base md:text-sm font-semibold text-foreground">Add photos</h3>
-          <p className="text-xs text-muted mt-0.5">To {label === "chat" ? "Chat Order" : "Store Order"}</p>
+          <p className="text-xs text-muted mt-0.5">
+            {forPricing ? "To set their price" : `To ${label === "chat" ? "Chat Order" : "Store Order"}`}
+          </p>
         </div>
 
         <div className="px-5 py-4 flex flex-col gap-4">
