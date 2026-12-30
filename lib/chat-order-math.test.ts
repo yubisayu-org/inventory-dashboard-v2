@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import {
-  chatLines, groupBoard, guessTag, overtaken, parseShown, spotsOf, spotTotals, toOrder, type BoardPhoto, type OpenSent,
+  chatLines, groupBoard, searchBoard, storeLines, guessTag, overtaken, parseShown, spotsOf, spotTotals, toOrder, type BoardPhoto, type OpenSent,
 } from "./chat-order-math"
 
 test("a picture asks for what is not already with the seller, and never less than nothing", () => {
@@ -156,4 +156,51 @@ test("a line is a Chat item only when its product is on a Chat Order photo", () 
 
 test("with no marks known, nothing is a Chat item", () => {
   assert.deepEqual(chatLines([{ productId: 1 }], {}), [])
+})
+
+test("a search in Chat Order keeps the photos that carry what was typed", () => {
+  const mark = (name: string, variantLabel: string | null, tag = "") =>
+    ({ productId: 1, name, variantLabel, familyId: 1, x: 0.5, y: 0.5, tag, v: "1", pending: 0, withSeller: 0, toOrder: 0 })
+  const sneakers: BoardPhoto = {
+    ...boardPhoto(1, "GAODI STREET", 2),
+    marks: [mark("00306 Strap Flat Sneakers - Coffee 39", "Coffee 39", "39"), mark("00306 Strap Flat Sneakers - Coffee 40", "Coffee 40", "40")],
+  }
+  const bag: BoardPhoto = { ...boardPhoto(2, "GAODI STREET", 0), marks: [mark("34505 - Black M", "Black M")] }
+  const waiting: BoardPhoto = { ...boardPhoto(3, "HONGBIANTIAN", 0), warnings: [{ productId: 9, name: "34510 - Red", pending: 2 }] }
+  const unmarked = boardPhoto(4, "MUJI", 0)
+  const all = [sneakers, bag, waiting, unmarked]
+  const ids = (query: string) => searchBoard(all, query).map((b) => b.photo.id)
+
+  // Nothing typed: every photo, the same list.
+  assert.equal(searchBoard(all, "  "), all)
+  // A code, a word of the name, in any letter case.
+  assert.deepEqual(ids("00306"), [1])
+  assert.deepEqual(ids("sneakers"), [1])
+  assert.deepEqual(ids("BLACK"), [2])
+  // Every word must be on the photo, in any order: the store counts as words too.
+  assert.deepEqual(ids("coffee 39"), [1])
+  assert.deepEqual(ids("39 gaodi"), [1])
+  assert.deepEqual(ids("coffee black"), [])
+  // A store by itself lists all its photos, marked or not.
+  assert.deepEqual(ids("gaodi"), [1, 2])
+  assert.deepEqual(ids("muji"), [4])
+  // A product ordered and not placed yet is found on the photo that warns of it.
+  assert.deepEqual(ids("34510"), [3])
+  assert.deepEqual(ids("nothing like it"), [])
+})
+
+test("Store Order lists a Chat Order line only when she searches for it", () => {
+  const lines = [{ productId: 1, name: "Hair Clip" }, { productId: 2, name: "34505 - Black M" }, { productId: 3, name: "34505 - Red" }]
+  const chat = [lines[1], lines[2]]
+  const matches = (line: { name: string }, query: string) => line.name.toLowerCase().includes(query.toLowerCase())
+
+  // Nothing typed: what is bought by chat is left to the Chat Order view.
+  assert.deepEqual(storeLines(lines, chat, "", matches), [lines[0]])
+  assert.deepEqual(storeLines(lines, chat, "   ", matches), [lines[0]])
+  // Typed: whatever matches, the Chat Order ones too, so a piece the seller is out of can be bought in a store.
+  assert.deepEqual(storeLines(lines, chat, "34505", matches), [lines[1], lines[2]])
+  assert.deepEqual(storeLines(lines, chat, "black", matches), [lines[1]])
+  assert.deepEqual(storeLines(lines, chat, "clip", matches), [lines[0]])
+  // With no Chat Order lines the list is the list.
+  assert.deepEqual(storeLines(lines, [], "", matches), lines)
 })

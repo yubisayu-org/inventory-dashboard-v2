@@ -2,10 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import Button from "@/components/Button"
-import EventSelect from "@/components/EventSelect"
+import ShoppingListBar, { type ShoppingView } from "@/components/ShoppingListBar"
 import { useSheetOptions } from "@/hooks/useSheetOptions"
 import { fetchJson } from "@/lib/api-fetch"
-import { groupBoard, spotTotals, type BoardPhoto } from "@/lib/chat-order-math"
+import { groupBoard, searchBoard, spotTotals, type BoardPhoto } from "@/lib/chat-order-math"
 import { coverPoint } from "@/lib/photo-tap"
 import AddPhotosSheet from "./AddPhotosSheet"
 import { ShareButton } from "./OrderControls"
@@ -13,9 +13,12 @@ import PhotoSheet from "./PhotoSheet"
 import SpotBadge from "./SpotBadge"
 
 /** The photos she orders from by chat, each with how many to buy of what is on it. */
-export default function ChatOrderTab({ event, onEventChange }: {
+export default function ChatOrderTab({ event, onEventChange, search, onSearchChange, onViewChange }: {
   event: string
   onEventChange: (event: string) => void
+  search: string
+  onSearchChange: (search: string) => void
+  onViewChange: (view: ShoppingView) => void
 }) {
   const options = useSheetOptions()
   // With the trip its numbers are for, so that one trip's are never shown under another's name.
@@ -46,21 +49,26 @@ export default function ChatOrderTab({ event, onEventChange }: {
   }, [load])
 
   const photos = loaded?.event === event ? loaded.photos : null
+  const found = photos ? searchBoard(photos, search) : null
+  const searching = search.trim() !== ""
 
   return (
     <>
-      <div className="flex items-center gap-2 flex-wrap mb-3">
-        <div className="flex-1 min-w-0 sm:flex-none sm:w-[16rem]">
-          <EventSelect
-            value={event}
-            onChange={onEventChange}
-            events={options?.events ?? []}
-            placeholder="Choose a trip"
-            clearable
-          />
-        </div>
-        <Button onClick={() => setAdding(true)} className="shrink-0 min-h-11 md:min-h-0 sm:ml-auto">Add photos</Button>
-      </div>
+      {/* The same bar as Store Order. Nothing is selected or bought in a batch here, so
+          those two stay in their place and cannot be pressed. */}
+      <ShoppingListBar
+        search={search}
+        onSearch={onSearchChange}
+        searchPlaceholder="Search photos by product, code or store…"
+        event={event}
+        onEvent={onEventChange}
+        events={options?.events ?? []}
+        view="chat"
+        onView={onViewChange}
+        selectAll={null}
+        onBulkPurchase={null}
+        onAddPhotos={() => setAdding(true)}
+      />
 
       {!event && <p className="mb-3 text-sm text-muted">Choose a trip to see what to order.</p>}
 
@@ -77,15 +85,24 @@ export default function ChatOrderTab({ event, onEventChange }: {
         </div>
       )}
 
-      {photos === null ? (
+      {photos === null || found === null ? (
         !error && <p className="text-sm text-faint">Loading…</p>
       ) : photos.length === 0 ? (
         <p className="rounded-xl border border-cream-border bg-white px-4 py-8 text-center text-sm text-faint">
           No photos yet.
         </p>
+      ) : found.length === 0 ? (
+        <p className="rounded-xl border border-cream-border bg-white px-4 py-8 text-center text-sm text-faint">
+          No photo carries “{search.trim()}”. A product is found once it is marked on a photo.
+        </p>
       ) : (
         <div className="flex flex-col gap-6">
-          {groupBoard(photos).map(({ store, photos: own }) => {
+          {searching && (
+            <p role="status" className="-mb-3 text-sm text-muted">
+              {found.length} of {photos.length} photo{photos.length === 1 ? "" : "s"} match.
+            </p>
+          )}
+          {groupBoard(found).map(({ store, photos: own }) => {
             // A photo that is here only for its open order is bought from the list, not shared.
             const toShare = own.filter((p) => p.photo.label === "chat" && p.toOrderTotal > 0).map((p) => p.photo.id)
             return (
