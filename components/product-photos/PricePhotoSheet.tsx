@@ -19,7 +19,7 @@ interface Loaded {
 
 /** The store already has a product of the name she typed. */
 interface Taken {
-  existing: { id: number; name: string }
+  existing: PricedProduct
   /** Whether that product is free to use here, already on this photo, or on another. */
   tied: "none" | "here" | "elsewhere"
 }
@@ -36,16 +36,28 @@ const startForm = (start: PriceStart): PriceForm => ({
   countryId: start.countryId,
 })
 
+/** How long a save may go unanswered. The sheet cannot be closed while one is on its way. */
+const SEND_TIMEOUT_MS = 30000
+
 async function send(url: string, method: "POST" | "DELETE", body?: unknown): Promise<{ ok: boolean; status: number; json: Record<string, unknown> }> {
-  const res = await fetch(url, {
-    method,
-    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  }).catch(() => {
-    throw new Error("Could not reach the server")
-  })
-  const json = await res.json().catch(() => ({}))
-  return { ok: res.ok, status: res.status, json }
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), SEND_TIMEOUT_MS)
+  try {
+    const res = await fetch(url, {
+      method,
+      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: ctrl.signal,
+    }).catch((err) => {
+      throw new Error((err as Error).name === "AbortError"
+        ? "The server did not answer. Open the photo again to see whether it was saved."
+        : "Could not reach the server")
+    })
+    const json = await res.json().catch(() => ({}))
+    return { ok: res.ok, status: res.status, json }
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 const messageOf = (json: Record<string, unknown>, fallback: string) =>
@@ -77,22 +89,28 @@ export default function PricePhotoSheet({ photoId, onChanged, onClose }: {
   // Only the latest load may fill the sheet: an earlier one can arrive after it.
   const loads = useRef(0)
 
-  const load = useCallback(async () => {
+  /**
+   * `fresh`: the form starts over, on what the store's last product used, which after a
+   * save is the one just made. Otherwise what she has typed stays, and so does a message
+   * about what just failed.
+   */
+  const load = useCallback(async (fresh: boolean) => {
     const turn = ++loads.current
     try {
       const next = await fetchJson<Loaded>(`/api/product-photos/${photoId}/price`)
       if (turn !== loads.current) return
       setLoaded(next)
-      // What the store's last product used, which after a save is the one just made.
-      setForm(startForm(next.start))
-      setError(null)
+      if (fresh) {
+        setForm(startForm(next.start))
+        setError(null)
+      }
     } catch (err) {
       if (turn === loads.current) setError(err instanceof Error ? err.message : "Failed to load the photo")
     }
   }, [photoId])
 
   useEffect(() => {
-    void load()
+    void load(true)
     return () => { loads.current++ }
   }, [load])
 
@@ -129,7 +147,7 @@ export default function PricePhotoSheet({ photoId, onChanged, onClose }: {
     setRefused({})
     setTaken(null)
     onChanged()
-    await load()
+    await load(true)
   }
 
   async function save(e: React.FormEvent) {
@@ -180,10 +198,13 @@ export default function PricePhotoSheet({ photoId, onChanged, onClose }: {
     setError(null)
     try {
       const { ok, json } = await send(`/api/product-photos/${photoId}/price/${productId}`, "DELETE")
-      if (!ok) setError(messageOf(json, "Failed to take the product off the photo"))
+      if (!ok) {
+        setError(messageOf(json, "Failed to take the product off the photo"))
+        return
+      }
       setJustMade(null)
       onChanged()
-      await load()
+      await load(false)
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to take the product off the photo")
     } finally {
@@ -306,6 +327,9 @@ export default function PricePhotoSheet({ photoId, onChanged, onClose }: {
                         disabled={busy}
                         autoComplete="off"
                         autoCapitalize="characters"
+                        // A code or a bag's name is not a word for the phone to correct.
+                        autoCorrect="off"
+                        spellCheck={false}
                         placeholder="34510"
                         className={inputCls}
                       />
@@ -317,6 +341,7 @@ export default function PricePhotoSheet({ photoId, onChanged, onClose }: {
                           {taken.existing.name} already exists in {photo.store}.
                           {taken.tied === "here" && " It is already on this photo."}
                           {taken.tied === "elsewhere" && " It is tied to another photo, so it cannot be used here."}
+                          {taken.tied === "none" && ` Its price stays Rp ${fmt(taken.existing.price)}: what is typed here is not used.`}
                         </p>
                         {taken.tied === "none" && (
                           <Button

@@ -6,7 +6,7 @@ import { deleteProduct } from "./catalog"
 import { createPhoto, setMark } from "./product-photos"
 import { getProductDefaults } from "./settings"
 import {
-  getPricingBoard, getPricingCountries, getPricingPhoto, pricingStart, priceProductOnPhoto, tieProduct, untieProduct,
+  getPricingBoard, getPricingCountries, getPricingPhoto, knownStore, pricingStart, priceProductOnPhoto, tieProduct, untieProduct,
   AlreadyTiedError, NameTakenError, PriceRefusedError,
 } from "./photo-pricing"
 
@@ -189,7 +189,9 @@ test("a name the store already has is not made twice, and says which product has
   const second = await makePhoto()
   await assert.rejects(
     sql.begin((tx) => priceProductOnPhoto(second.id, { ...inputs, valas: 5 }, tx)),
-    (err: unknown) => err instanceof NameTakenError && err.existing.id === made.id && err.tiedTo === first.id,
+    // With its price, so the form can say that the price she just typed is not used.
+    (err: unknown) => err instanceof NameTakenError && err.existing.id === made.id && err.tiedTo === first.id
+      && err.existing.price === made.price,
   )
   // Typed in other letters' case it is the same product to her: a phone's keyboard decides
   // the case as often as she does.
@@ -250,4 +252,25 @@ test("a photo priced for two kinds of bag lists both, in the order they were mad
   const a = await sql.begin((tx) => priceProductOnPhoto(photo.id, typed(), tx))
   const b = await sql.begin((tx) => priceProductOnPhoto(photo.id, typed(), tx))
   assert.deepEqual((await getPricingPhoto(photo.id))?.products.map((p) => p.id), [a.id, b.id])
+})
+
+test("Priced lists first the photo priced last, whenever it was added", async () => {
+  const early = await makePhoto()
+  const late = await makePhoto()
+  await sql.begin((tx) => priceProductOnPhoto(late.id, typed(), tx))
+  await sql.begin((tx) => priceProductOnPhoto(early.id, typed(), tx))
+  const mine = (await getPricingBoard()).priced.map((p) => p.id).filter((id) => id === early.id || id === late.id)
+  assert.deepEqual(mine, [early.id, late.id])
+})
+
+test("a store typed in other letters' case is the store her products are in", async () => {
+  const spelled = `${RUN} Spelled`
+  for (const store of [spelled.toUpperCase(), spelled.toUpperCase(), spelled]) {
+    await sql`INSERT INTO products (name, store, price) VALUES (${`${RUN} made ${count++}`}, ${store}, 1)`
+  }
+  // The spelling most of its products have, whatever was typed and with the spaces around it gone.
+  assert.equal(await knownStore(`  ${spelled.toLowerCase()} `), spelled.toUpperCase())
+  assert.equal(await knownStore(spelled), spelled.toUpperCase())
+  // A store with no products yet is kept as typed.
+  assert.equal(await knownStore(` ${RUN} Brand New `), `${RUN} Brand New`)
 })

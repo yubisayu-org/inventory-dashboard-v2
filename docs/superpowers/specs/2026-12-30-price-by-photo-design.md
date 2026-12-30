@@ -207,8 +207,11 @@ Chat Order lists a photo only when it needs her:
 Everything else is behind one line at the bottom, "Show n photos with nothing
 to buy", which lists them dimmed as today. That includes photos still waiting
 for a price. With no trip chosen nothing is counted as ordered, so only
-unmarked photos added from Chat Order and photos with the seller show, under
-the existing "Choose a trip" line.
+unmarked photos added from Chat Order show, under the existing "Choose a trip"
+line; an order with the seller belongs to a trip and shows once that trip is
+chosen, as before this change. A photo she has opened stays listed until she
+leaves the page, so that marking the first of several bags on it does not
+take it away.
 
 **A photo's products** are: the products marked on it, the products tied to it
 by pricing, and every member of the families of both. The tied product counts
@@ -232,7 +235,7 @@ pricing goes: it leaves Waiting for price. Removing its last mark puts it back.
 
 ## Data
 
-Migration 139, written to be applied by hand in the Supabase SQL editor as
+Migration 140, written to be applied by hand in the Supabase SQL editor as
 `postgres`, as every migration is.
 
 - `product_photos.for_pricing BOOLEAN NOT NULL DEFAULT FALSE`. True for photos

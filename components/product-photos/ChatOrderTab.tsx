@@ -48,9 +48,20 @@ export default function ChatOrderTab({ event, onEventChange }: {
   const photos = loaded?.event === event ? loaded.photos : null
   // Only the photos that need her are listed: a trip has hundreds, and most of them show
   // bags nobody has ordered. The rest are one press away, and hidden again on every visit.
-  const [showAll, setShowAll] = useState(false)
-  const rest = photos ? photos.filter((p) => !needsHer(p)).length : 0
-  const listed = photos && !showAll ? photos.filter(needsHer) : photos
+  // Asked for one trip: another trip's photos start hidden again.
+  const [shownFor, setShownFor] = useState<string | null>(null)
+  const showAll = shownFor === event
+  // A photo she has opened stays listed until she leaves the page. Otherwise the first mark
+  // on a photo of five bags, of a bag nobody has ordered, would take the photo away from
+  // under her with four still to mark.
+  const [kept, setKept] = useState<ReadonlySet<number>>(new Set())
+  const stays = (p: BoardPhoto) => needsHer(p) || kept.has(p.photo.id)
+  const rest = photos ? photos.filter((p) => !stays(p)).length : 0
+  const listed = photos && !showAll ? photos.filter(stays) : photos
+  function open(id: number) {
+    setKept((current) => new Set(current).add(id))
+    setOpenId(id)
+  }
 
   return (
     <>
@@ -114,7 +125,7 @@ export default function ChatOrderTab({ event, onEventChange }: {
                       key={board.photo.id}
                       board={board}
                       event={event}
-                      onOpen={() => setOpenId(board.photo.id)}
+                      onOpen={() => open(board.photo.id)}
                     />
                   ))}
                 </div>
@@ -125,7 +136,7 @@ export default function ChatOrderTab({ event, onEventChange }: {
             <button
               type="button"
               aria-expanded={showAll}
-              onClick={() => setShowAll(!showAll)}
+              onClick={() => setShownFor(showAll ? null : event)}
               className="self-start min-h-11 md:min-h-0 text-sm text-brand hover:underline"
             >
               {showAll

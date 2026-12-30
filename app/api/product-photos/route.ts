@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { NextRequest, NextResponse } from "next/server"
 import { requireSession, requireOwner } from "@/lib/api"
-import { createPhoto, getBoard, getProduct, withActor } from "@/lib/db"
+import { createPhoto, getBoard, getProduct, knownStore, withActor } from "@/lib/db"
 import { looksLikePhoto, prepareProductPhoto } from "@/lib/product-photo-image"
 import { deletePostImage, uploadPostImage } from "@/lib/storage"
 import { badRequest, failed, isLabel, parseId, photoInfo } from "./http"
@@ -59,6 +59,9 @@ export async function POST(req: NextRequest) {
       store = product.store
     } else if (!store) {
       return badRequest("A store is required")
+    } else {
+      // As her products spell it: typed "Muji" for "MUJI" it would be a second store.
+      store = await knownStore(store)
     }
 
     let prepared

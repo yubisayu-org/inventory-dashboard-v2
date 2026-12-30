@@ -34,7 +34,7 @@
 ### Task 1: Data — migration, the tie, the price
 
 **Files:**
-- Create: `supabase/migrations/139_price_by_photo.sql`, `lib/photo-pricing.ts`, `lib/photo-pricing.test.ts`, `lib/db/photo-pricing.ts`, `lib/db/photo-pricing.test.ts`
+- Create: `supabase/migrations/140_price_by_photo.sql`, `lib/photo-pricing.ts`, `lib/photo-pricing.test.ts`, `lib/db/photo-pricing.ts`, `lib/db/photo-pricing.test.ts`
 - Modify: `lib/db/product-photos.ts` (`ProductPhoto.forPricing`, `createPhoto` input `forPricing?: boolean`), `lib/chat-order-math.ts` (`PhotoInfo.forPricing: boolean`), `app/api/product-photos/http.ts` (`photoInfo`), `lib/db.ts` (export)
 
 **Interfaces — produces:**
@@ -65,7 +65,7 @@ export async function tieProduct(photoId: number, productId: number, db): Promis
 export async function untieProduct(photoId: number, productId: number, db?): Promise<void>
 ```
 
-- [ ] Migration 139: `ALTER TABLE product_photos ADD COLUMN IF NOT EXISTS for_pricing BOOLEAN NOT NULL DEFAULT FALSE`; `CREATE TABLE IF NOT EXISTS product_photo_products (id SERIAL PK, photo_id → product_photos ON DELETE CASCADE, product_id → products ON DELETE CASCADE, created_at, CONSTRAINT product_photo_products_one_photo UNIQUE (product_id))`; index on `photo_id`; audit trigger; wrapped in BEGIN/COMMIT; header comment in the style of 138. Apply to the local database.
+- [ ] Migration 140: `ALTER TABLE product_photos ADD COLUMN IF NOT EXISTS for_pricing BOOLEAN NOT NULL DEFAULT FALSE`; `CREATE TABLE IF NOT EXISTS product_photo_products (id SERIAL PK, photo_id → product_photos ON DELETE CASCADE, product_id → products ON DELETE CASCADE, created_at, CONSTRAINT product_photo_products_one_photo UNIQUE (product_id))`; index on `photo_id`; audit trigger; wrapped in BEGIN/COMMIT; header comment in the style of 138. Apply to the local database.
 - [ ] Failing tests, `lib/photo-pricing.test.ts`: `readPriceForm` accepts `"198"`, `"198.5"`, `"198,5"`→ refused (comma), trims the name; refuses empty name, valas ≤ 0 or more than two decimals, gram not a whole number > 0, margin not a whole number 0…99, `countryId` null — each with its field named. `photoPrice` equals `calcAbroadPrice(...).price` for (198, 600 g, 30 %, kurs 2300, cargo 120000, fees 10000 + 0, roundTo 1000) and is 0 when `kurs` is 0.
 - [ ] Implement `lib/photo-pricing.ts`; tests pass.
 - [ ] Failing tests, `lib/db/photo-pricing.test.ts` (own TAG, own store name, cleans up in `after`): a for-pricing photo with no product and no mark is waiting; with a tied product it is priced and lists the product's current name and price; with a mark and no product it is in neither; a Chat Order photo (`forPricing` false) is in neither. `priceProductOnPhoto` stores method `overseas`, the country's `kurs` and `cargo_per_kg`, the start fees, price = `photoPrice`, and ties it, all in the caller's transaction (a throw after it leaves no product). A country without a rate → `PriceRefusedError`. Same name + store → `NameTakenError` with the existing id, `tiedElsewhere` true when that product is tied to another photo. `tieProduct` of a product tied elsewhere → `AlreadyTiedError`; of a product from another store → `PriceRefusedError`. Deleting the product puts the photo back in waiting. `pricingStart` reads the newest `overseas` product with a country in the exact store, else the defaults with `gram: null`.
@@ -120,4 +120,4 @@ export function needsHer(board: BoardPhoto): boolean
 - [ ] Signed-in HTTP run on the local copy: extend `smoke-http.ts` with the pricing routes (waiting → price → priced → name taken → use existing refused when tied → untie → delete), cleaning up its products and photos.
 - [ ] Real browser (headless Chrome) on the local copy: the tab at computer and phone sizes; price one photo through the form; the photo appears in Chat Order only after an order exists on its product.
 - [ ] One independent review of the whole branch on the most capable model; fix what it finds.
-- [ ] Report to the owner: what was built, what was checked, what was not; migration 139 must be applied to production before release.
+- [ ] Report to the owner: what was built, what was checked, what was not; migration 140 must be applied to production before release.

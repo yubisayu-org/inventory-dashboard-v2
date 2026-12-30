@@ -120,11 +120,14 @@ export async function getBoard(
     // priced has no family yet.
     sql<{ id: number; name: string; familyId: number | null }[]>`
       SELECT p.id, p.name, p.family_id AS "familyId" FROM products p
-       WHERE (p.family_id IN (
-                SELECT fp.family_id FROM product_photo_marks m JOIN products fp ON fp.id = m.product_id)
-              OR p.family_id IN (
-                SELECT fp.family_id FROM product_photo_products t JOIN products fp ON fp.id = t.product_id)
-              OR p.id IN (SELECT t.product_id FROM product_photo_products t))
+       WHERE p.id IN (
+               SELECT member.id FROM products member
+                WHERE member.family_id IN (
+                        SELECT fp.family_id FROM product_photo_marks m JOIN products fp ON fp.id = m.product_id
+                        UNION
+                        SELECT fp.family_id FROM product_photo_products t JOIN products fp ON fp.id = t.product_id)
+               UNION
+               SELECT t.product_id FROM product_photo_products t)
          AND NOT EXISTS (SELECT 1 FROM product_photo_marks m WHERE m.product_id = p.id)
        ORDER BY p.id`,
     sql<{ photoId: number; productId: number; familyId: number | null }[]>`

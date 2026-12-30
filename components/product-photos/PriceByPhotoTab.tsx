@@ -82,9 +82,7 @@ export default function PriceByPhotoTab() {
             ) : (
               byStore(board.waiting).map(({ store, photos }) => (
                 <div key={store} className="flex flex-col gap-2">
-                  <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-strong break-words">
-                    {store} <span className="font-normal tabular-nums">{photos.length}</span>
-                  </h3>
+                  <StoreHeading store={store} count={photos.length} />
                   <div className={GRID}>
                     {photos.map((photo) => (
                       <PhotoCard key={photo.id} photo={photo} onOpen={() => setOpened(photo.id)} />
@@ -100,18 +98,24 @@ export default function PriceByPhotoTab() {
               <h2 className="text-sm font-semibold text-foreground">
                 Priced <span className="font-normal text-muted tabular-nums">{board.priced.length}</span>
               </h2>
-              <div className={GRID}>
-                {board.priced.slice(0, shown).map((photo) => (
-                  <PhotoCard key={photo.id} photo={photo} onOpen={() => setOpened(photo.id)} />
-                ))}
-              </div>
+              {/* The ones priced last, then by store like the waiting ones. */}
+              {byStore(board.priced.slice(0, shown)).map(({ store, photos }) => (
+                <div key={store} className="flex flex-col gap-2">
+                  <StoreHeading store={store} count={photos.length} />
+                  <div className={GRID}>
+                    {photos.map((photo) => (
+                      <PhotoCard key={photo.id} photo={photo} onOpen={() => setOpened(photo.id)} />
+                    ))}
+                  </div>
+                </div>
+              ))}
               {board.priced.length > shown && (
                 <button
                   type="button"
                   onClick={() => setShown(shown + PRICED_STEP)}
                   className="self-start min-h-11 md:min-h-0 text-sm text-brand hover:underline"
                 >
-                  Show more ({board.priced.length - shown} older)
+                  Show more ({board.priced.length - shown} priced earlier)
                 </button>
               )}
             </section>
@@ -131,6 +135,15 @@ export default function PriceByPhotoTab() {
         />
       )}
     </div>
+  )
+}
+
+/** As the store is spelled: two spellings of one store must not look like one. */
+function StoreHeading({ store, count }: { store: string; count: number }) {
+  return (
+    <h3 className="text-xs font-semibold text-muted-strong break-words">
+      {store} <span className="font-normal tabular-nums">{count}</span>
+    </h3>
   )
 }
 
@@ -163,7 +176,6 @@ function PhotoCard({ photo, onOpen }: { photo: PricingPhoto; onOpen: () => void 
       </button>
       {priced && (
         <div className="min-w-0">
-          <p className="text-[11px] text-muted truncate">{photo.store}</p>
           {photo.products.map((p) => (
             <p key={p.id} className="text-xs text-foreground leading-snug">
               <span className="block truncate">{p.name}</span>

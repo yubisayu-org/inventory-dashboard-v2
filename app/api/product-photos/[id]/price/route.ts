@@ -78,9 +78,14 @@ export async function POST(req: NextRequest, { params }: Params) {
       return NextResponse.json({ error: err.message, existing: err.existing, tied }, { status: 409 })
     }
     if (err instanceof AlreadyTiedError) return NextResponse.json({ error: err.message }, { status: 409 })
-    // Two saves of one name at the same moment: the second finds it taken only on insert.
+    // Two at the same moment, where the second finds out only as it writes: two photos
+    // taking one product, or two saves of one name.
     if (typeof err === "object" && err !== null && (err as { code?: string }).code === "23505") {
-      return NextResponse.json({ error: "That product was just made. Open the photo again." }, { status: 409 })
+      const tie = (err as { constraint_name?: string }).constraint_name === "product_photo_products_one_photo"
+      return NextResponse.json(
+        { error: tie ? "That product was just tied to another photo." : "That product was just made. Open the photo again." },
+        { status: 409 },
+      )
     }
     return failed("Failed to save the product", err)
   }

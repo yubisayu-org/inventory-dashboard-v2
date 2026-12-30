@@ -20,6 +20,23 @@ export interface PricedProduct {
   price: number
 }
 
+/**
+ * The store as her products spell it. A store typed "Muji" where the products are in "MUJI"
+ * would otherwise be a second store: its photos priced from Settings and not from the
+ * store's last product, and a code the store already has made a second time. A store with
+ * no products yet is kept as typed.
+ */
+export async function knownStore(typed: string, db: DBExecutor = sql): Promise<string> {
+  const store = typed.trim()
+  const [known] = await db<{ store: string }[]>`
+    SELECT store FROM products
+     WHERE lower(btrim(store)) = lower(${store})
+     GROUP BY store
+     ORDER BY count(*) DESC, store
+     LIMIT 1`
+  return known?.store ?? store
+}
+
 export interface PricingPhoto extends PhotoInfo {
   products: PricedProduct[]
 }
@@ -29,7 +46,7 @@ export class PriceRefusedError extends Error {}
 
 /** The store already has a product of that name. `tiedTo`: the photo it is tied to, if any. */
 export class NameTakenError extends Error {
-  constructor(public existing: { id: number; name: string }, public tiedTo: number | null, store: string) {
+  constructor(public existing: PricedProduct, public tiedTo: number | null, store: string) {
     super(store ? `${existing.name} already exists in ${store}.` : `${existing.name} already exists.`)
   }
 }
@@ -41,8 +58,9 @@ export class AlreadyTiedError extends Error {
 }
 
 interface PhotoRow extends PhotoInfo { marked: boolean }
+type Listed = PricingPhoto & { marked: boolean; pricedAt: number }
 
-async function pricingPhotos(photoId: number | null, db: DBExecutor): Promise<(PricingPhoto & { marked: boolean })[]> {
+async function pricingPhotos(photoId: number | null, db: DBExecutor): Promise<Listed[]> {
   const [photos, ties] = await Promise.all([
     db<PhotoRow[]>`
       SELECT ph.id, ph.store, ph.label, ph.width, ph.height, ph.for_pricing AS "forPricing",
@@ -50,30 +68,40 @@ async function pricingPhotos(photoId: number | null, db: DBExecutor): Promise<(P
         FROM product_photos ph
        WHERE ph.for_pricing AND (${photoId}::int IS NULL OR ph.id = ${photoId})
        ORDER BY ph.id DESC`,
-    db<(PricedProduct & { photoId: number })[]>`
-      SELECT t.photo_id AS "photoId", p.id, p.name, p.price
+    db<(PricedProduct & { photoId: number; tieId: number })[]>`
+      SELECT t.photo_id AS "photoId", t.id AS "tieId", p.id, p.name, p.price
         FROM product_photo_products t
         JOIN product_photos ph ON ph.id = t.photo_id
         JOIN products p ON p.id = t.product_id
        WHERE ph.for_pricing AND (${photoId}::int IS NULL OR ph.id = ${photoId})
        ORDER BY t.id`,
   ])
-  return photos.map((photo) => ({
-    ...photo,
-    products: ties.filter((t) => t.photoId === photo.id).map(({ id, name, price }) => ({ id, name, price })),
-  }))
+  const byPhoto = new Map<number, (PricedProduct & { tieId: number })[]>()
+  for (const tie of ties) byPhoto.set(tie.photoId, [...(byPhoto.get(tie.photoId) ?? []), tie])
+  return photos.map((photo) => {
+    const own = byPhoto.get(photo.id) ?? []
+    return {
+      ...photo,
+      products: own.map(({ id, name, price }) => ({ id, name, price })),
+      // Ties are numbered as they are made: the highest is the last product priced on it.
+      pricedAt: Math.max(0, ...own.map((t) => t.tieId)),
+    }
+  })
 }
 
-const withoutMarked = ({ marked: _marked, ...photo }: PricingPhoto & { marked: boolean }): PricingPhoto => photo
+const withoutMarked = ({ marked: _marked, pricedAt: _pricedAt, ...photo }: Listed): PricingPhoto => photo
 
-/** Newest first in both lists. */
+/**
+ * Waiting: newest photo first. Priced: the photo priced last first, whenever it was added,
+ * because prices come back from sellers in no order and she looks for the one she just did.
+ */
 export async function getPricingBoard(
   db: DBExecutor = sql,
 ): Promise<{ waiting: PricingPhoto[]; priced: PricingPhoto[] }> {
   const photos = await pricingPhotos(null, db)
   return {
     waiting: photos.filter((p) => p.products.length === 0 && !p.marked).map(withoutMarked),
-    priced: photos.filter((p) => p.products.length > 0).map(withoutMarked),
+    priced: photos.filter((p) => p.products.length > 0).sort((a, b) => b.pricedAt - a.pricedAt).map(withoutMarked),
   }
 }
 
@@ -159,17 +187,24 @@ export async function priceProductOnPhoto(
 ): Promise<PricedProduct> {
   const { store } = await lockPricingPhoto(photoId, db)
 
+  // One save at a time for a store, until this transaction ends: two photos of one store
+  // saved in the same moment with one name would each find it free. The table's own rule
+  // catches that only when the letters' case is the same too.
+  await db`SELECT pg_advisory_xact_lock(hashtext(${`price-by-photo:${store.toLowerCase()}`}))`
+
   // Asked first, because the answer is hers to act on: the insert's own refusal would only
   // say that something clashed. Whatever the letters' case: the table would take "34510a"
   // beside "34510A" as a second product, and to her they are one.
-  const [existing] = await db<{ id: number; name: string; tiedTo: number | null }[]>`
-    SELECT p.id, p.name,
+  const [existing] = await db<(PricedProduct & { tiedTo: number | null })[]>`
+    SELECT p.id, p.name, p.price,
            (SELECT t.photo_id FROM product_photo_products t WHERE t.product_id = p.id) AS "tiedTo"
       FROM products p
      WHERE lower(p.name) = lower(${inputs.name}) AND p.store = ${store}
      ORDER BY (p.name = ${inputs.name}) DESC, p.id
      LIMIT 1`
-  if (existing) throw new NameTakenError({ id: existing.id, name: existing.name }, existing.tiedTo, store)
+  if (existing) {
+    throw new NameTakenError({ id: existing.id, name: existing.name, price: existing.price }, existing.tiedTo, store)
+  }
 
   const country = (await getPricingCountries(db)).find((c) => c.id === inputs.countryId)
   if (!country) throw new PriceRefusedError("That currency has no rate. Set it in Currencies first.")

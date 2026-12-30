@@ -1,4 +1,4 @@
--- 139: a photo can wait for its price, and be tied to the product priced from it.
+-- 140: a photo can wait for its price, and be tied to the product priced from it.
 --
 -- On the Products page a photo is added before any product exists (for_pricing). When the
 -- seller's price arrives it is typed on the photo, which makes the plain product and ties
@@ -17,6 +17,11 @@
 -- grant on any of these.
 
 BEGIN;
+
+-- It needs a moment's lock on product_photos and products. Behind a long transaction it
+-- would wait, and every write to those tables would wait behind it: give up instead, and
+-- run it again.
+SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE product_photos
   ADD COLUMN IF NOT EXISTS for_pricing BOOLEAN NOT NULL DEFAULT FALSE;
