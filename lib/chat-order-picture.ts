@@ -2,6 +2,10 @@ import { readFile } from "node:fs/promises"
 import sharp from "sharp"
 import { spotsOf, type Spot } from "@/lib/chat-order-math"
 import { composeOverlay } from "@/lib/photo-overlay"
+import {
+  MARK_COLOURING, RED_BADGE, coloursFor, sampleSpot,
+  type BadgeColours, type MarkColouring, type Pixels,
+} from "@/lib/mark-colour"
 
 export interface PictureMark {
   x: number
@@ -10,9 +14,8 @@ export interface PictureMark {
   tag?: string
 }
 
-// One colour and nothing but numbers: the picture goes to a seller, who needs to know which and
-// how many, and has no use for how far the buying has got.
-const FILL = "#dc2626"
+// Nothing but numbers: the picture goes to a seller, who needs to know which and how many, and
+// has no use for how far the buying has got. What colour a badge is: see `mark-colour`.
 
 /** Gap between the lines of a spot that asks for several sizes. */
 const LINE_GAP = 4
@@ -29,20 +32,20 @@ export function badgeCentre(
   return { cx: clamp(mark.x * width, r, width - r), cy: clamp(mark.y * height, r, height - r) }
 }
 
-const edge = (r: number) => `stroke="#fff" stroke-width="${Math.max(3, Math.round(r * 0.14))}"`
+const edge = (r: number, ink: string) => `stroke="${ink}" stroke-width="${Math.max(3, Math.round(r * 0.14))}"`
 
 // The baseline sits a third of the type size below the middle, which centres digits.
-const label = (text: string, cx: number, cy: number, size: number) =>
+const label = (text: string, cx: number, cy: number, size: number, ink: string) =>
   `<text x="${cx}" y="${cy + size * 0.35}" text-anchor="middle" font-size="${size}"
-         font-weight="700" fill="#fff">${text}</text>`
+         font-weight="700" fill="${ink}">${text}</text>`
 
 const escapeXml = (text: string) =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
 
-function badge(count: number, cx: number, cy: number, r: number): string {
+function badge(count: number, cx: number, cy: number, r: number, { fill, ink }: BadgeColours): string {
   const digits = String(count).length
   const size = Math.round(r * (digits === 1 ? 1.15 : digits === 2 ? 0.95 : 0.72))
-  return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${FILL}" ${edge(r)}/>${label(String(count), cx, cy, size)}`
+  return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${fill}" ${edge(r, ink)}/>${label(String(count), cx, cy, size, ink)}`
 }
 
 /**
@@ -63,7 +66,7 @@ function textEms(text: string): number {
 }
 
 /** One rounded rectangle per size, stacked and centred on the spot. */
-function list(spot: Spot, width: number, height: number, r: number): string {
+function list(spot: Spot, width: number, height: number, r: number, { fill, ink }: BadgeColours): string {
   const size = Math.round(r * 0.72)
   const lineHeight = Math.round(r * 1.1)
   const lines = spot.lines.map(({ tag, count }) => `${tag} × ${count}`)
@@ -78,24 +81,50 @@ function list(spot: Spot, width: number, height: number, r: number): string {
     .map((line, i) => {
       const top = cy - stackHeight / 2 + i * (lineHeight + LINE_GAP)
       return `<rect x="${cx - lineWidth / 2}" y="${top}" width="${lineWidth}" height="${lineHeight}"
-                    rx="${Math.round(lineHeight * 0.25)}" fill="${FILL}" ${edge(r)}/>${label(escapeXml(line), cx, top + lineHeight / 2, size)}`
+                    rx="${Math.round(lineHeight * 0.25)}" fill="${fill}" ${edge(r, ink)}/>${label(escapeXml(line), cx, top + lineHeight / 2, size, ink)}`
     })
     .join("")
 }
 
-/** The photo at its stored size with, per spot (`spotsOf`), a number badge or a "tag × count" list. JPEG. */
-export async function renderOrderPicture(file: string, marks: PictureMark[]): Promise<Buffer> {
+/** Side of the small copy of the photo the colours are read from. One decode, however many marks. */
+const SAMPLE_SIDE = 400
+
+/** The photo small and unpacked, to read the colour under each mark from. */
+async function pixelsOf(base: Buffer): Promise<Pixels> {
+  const { data, info } = await sharp(base)
+    .resize({ width: SAMPLE_SIDE, height: SAMPLE_SIDE, fit: "inside", withoutEnlargement: true })
+    .removeAlpha()
+    .toColourspace("srgb")
+    .raw()
+    .toBuffer({ resolveWithObject: true })
+  return { data, width: info.width, height: info.height, channels: info.channels }
+}
+
+/**
+ * The photo at its stored size with, per spot (`spotsOf`), a number badge or a "tag × count" list. JPEG.
+ *
+ * `colouring`: for the tests, and to keep the red of before within reach.
+ */
+export async function renderOrderPicture(
+  file: string,
+  marks: PictureMark[],
+  colouring: MarkColouring = MARK_COLOURING,
+): Promise<Buffer> {
   // The stored file as it is: it was written upright, so there is nothing to turn, and handing
   // it over undecoded means the photo is compressed once more rather than twice.
   const base = await readFile(file)
   const { width = 0, height = 0 } = await sharp(base).metadata()
   const r = Math.max(22, Math.round(Math.min(width, height) * 0.045))
 
-  const drawn = spotsOf(marks.map((mark) => ({ ...mark, tag: mark.tag ?? "" })))
+  const spots = spotsOf(marks.map((mark) => ({ ...mark, tag: mark.tag ?? "" })))
+  // Read where the mark was put, not where its badge ends up after being pulled in from an edge.
+  const pixels = colouring === "spot" && spots.length > 0 ? await pixelsOf(base) : null
+  const drawn = spots
     .map((spot) => {
-      if (spot.number === null) return list(spot, width, height, r)
+      const colours = pixels ? coloursFor(sampleSpot(pixels, spot.x, spot.y)) : RED_BADGE
+      if (spot.number === null) return list(spot, width, height, r, colours)
       const { cx, cy } = badgeCentre(spot, width, height, r)
-      return badge(spot.number, cx, cy, r)
+      return badge(spot.number, cx, cy, r, colours)
     })
     .join("")
 
