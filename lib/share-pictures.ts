@@ -24,24 +24,30 @@ async function fetchPicture({ url, filename }: { url: string; filename: string }
 }
 
 /**
- * Fetches each URL and offers them to the share sheet as JPEG files.
+ * Fetches each URL and, unless `how` is "save", offers them to the share sheet as JPEG files.
  *
- * `toSave`: object URLs to show for saving when sharing is unavailable or cancelled, else [].
- * The caller revokes them. `shown[i]`: what picture i asked for, by product id: {} when it
- * was drawn with no numbers, null when the server did not say.
+ * `toSave`: object URLs to show for saving: all of them when she asked to save, or when
+ * sharing is unavailable or was cancelled; else []. The caller revokes them. `shown[i]`:
+ * what picture i asked for, by product id: {} when it was drawn with no numbers, null when
+ * the server did not say.
+ *
+ * Saving is its own way and not only what is left when sharing fails, because an iPhone's
+ * share sheet, opened by a page, has no "Save Image" in it, and WeChat takes no picture
+ * from it at all. A picture shown on the page can be pressed and held, and saved to Photos.
  *
  * Throws, with a message to show, when a picture could not be fetched. Nothing is shared
  * then: a set with one missing would look complete to her.
  */
 export async function sharePictures(
   pictures: { url: string; filename: string }[],
+  how: "share" | "save" = "share",
 ): Promise<{ toSave: string[]; shown: (Record<number, number> | null)[] }> {
   // All at once, because a phone opens the share sheet only for a short while after the tap.
   const fetched = await Promise.all(pictures.map(fetchPicture))
   const files = fetched.map((picture) => picture.file)
   const shown = fetched.map((picture) => picture.shown)
 
-  if (navigator.canShare?.({ files })) {
+  if (how === "share" && navigator.canShare?.({ files })) {
     try {
       await navigator.share({ files })
       return { toSave: [], shown }
