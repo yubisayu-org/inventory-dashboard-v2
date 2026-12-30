@@ -43,6 +43,8 @@ export async function POST(req: NextRequest) {
 
   const label = form.get("label")
   if (!isLabel(label)) return badRequest("label must be chat or store")
+  // Added on the Products page, to wait for its price there.
+  const forPricing = form.get("forPricing") === "1"
   const given = form.get("productId")
   const productId = given ? parseId(given) : null
   if (given && productId === null) return badRequest("No such product")
@@ -75,7 +77,7 @@ export async function POST(req: NextRequest) {
       await uploadPostImage(imagePath, full, "image/jpeg")
       await uploadPostImage(thumbPath, thumb, "image/jpeg")
       const photo = await withActor(session.user.email, (tx) => createPhoto({
-        store, label, imagePath, thumbPath, width, height, createdBy: session.user.email ?? "",
+        store, label, imagePath, thumbPath, width, height, createdBy: session.user.email ?? "", forPricing,
       }, tx))
       return NextResponse.json({ photo: photoInfo(photo) })
     } catch (err) {

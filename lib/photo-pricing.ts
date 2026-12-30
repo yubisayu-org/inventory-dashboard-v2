@@ -51,6 +51,10 @@ export type PriceFormErrors = Partial<Record<keyof PriceForm, string>>
 // often as it is one.
 const PRICE = /^\d+([.,]\d{1,2})?$/
 const WHOLE = /^\d+$/
+// Far above anything she sells, and far below what the columns and the Rupiah price can hold.
+const MAX_NAME = 200
+const MAX_PRICE = 10_000_000
+const MAX_GRAM = 1_000_000
 
 /** The typed form as numbers, or every field that is wrong and why. */
 export function readPriceForm(
@@ -60,15 +64,16 @@ export function readPriceForm(
 
   const name = form.name.trim()
   if (!name) errors.name = "Type the product's code or name"
+  else if (name.length > MAX_NAME) errors.name = `At most ${MAX_NAME} characters`
 
   const typedPrice = form.valas.trim()
   const valas = PRICE.test(typedPrice) ? Number(typedPrice.replace(",", ".")) : NaN
-  if (!(valas > 0)) errors.valas = "A price above 0, with at most two decimals"
+  if (!(valas > 0 && valas <= MAX_PRICE)) errors.valas = "A price above 0, with at most two decimals"
 
   // Whole numbers, as both are stored: a half would be cut off after the price was shown.
   const typedGram = form.gram.trim()
   const gram = WHOLE.test(typedGram) ? Number(typedGram) : NaN
-  if (!(gram > 0)) errors.gram = "A weight in whole grams, above 0"
+  if (!(gram > 0 && gram <= MAX_GRAM)) errors.gram = "A weight in whole grams, above 0"
 
   const typedMargin = form.profitPct.trim()
   const profitPct = WHOLE.test(typedMargin) ? Number(typedMargin) : NaN

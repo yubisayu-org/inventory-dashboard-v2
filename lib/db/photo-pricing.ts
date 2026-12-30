@@ -171,7 +171,8 @@ export async function priceProductOnPhoto(
 
   const start = await pricingStart(store, db)
   const price = photoPrice(inputs, country, start)
-  if (!(price > 0)) throw new PriceRefusedError("These numbers do not come to a price.")
+  // Above what the price column holds is no price either.
+  if (!(price > 0 && price <= 2_000_000_000)) throw new PriceRefusedError("These numbers do not come to a price.")
 
   const { id } = await addProduct({
     name: inputs.name,

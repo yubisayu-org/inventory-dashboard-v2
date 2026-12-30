@@ -27,6 +27,14 @@ test("a price takes a dot or a comma, and at most two decimals", () => {
   }
 })
 
+test("numbers no bag has are refused before they can overflow a price", () => {
+  assert.ok(readPriceForm(typed({ valas: "10000000" })).inputs)
+  assert.ok(readPriceForm(typed({ valas: "10000000.01" })).errors?.valas)
+  assert.ok(readPriceForm(typed({ gram: "1000001" })).errors?.gram)
+  assert.ok(readPriceForm(typed({ name: "x".repeat(200) })).inputs)
+  assert.ok(readPriceForm(typed({ name: "x".repeat(201) })).errors?.name)
+})
+
 test("the weight is a whole number above nothing", () => {
   assert.equal(readPriceForm(typed({ gram: "600" })).inputs?.gram, 600)
   for (const gram of ["", "0", "600.5", "600,5", "-1", "abc"]) {
