@@ -5,6 +5,7 @@ import Button from "@/components/Button"
 import ProductSearchPicker from "@/components/ProductSearchPicker"
 import OrderControls from "@/components/product-photos/OrderControls"
 import SpotBadge from "@/components/product-photos/SpotBadge"
+import { usePhotoColours } from "@/components/product-photos/usePhotoColours"
 import { useModalDismiss } from "@/hooks/useModalDismiss"
 import { guessTag, spotsOf, type BoardMark, type BoardPhoto } from "@/lib/chat-order-math"
 import { nearestSpot, sharedSpot, spotsWithin, tapToPoint } from "@/lib/photo-tap"
@@ -100,6 +101,7 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const imageRef = useRef<HTMLImageElement>(null)
+  const colours = usePhotoColours()
   // Only the latest load may fill the sheet: an earlier one can arrive after it.
   const loads = useRef(0)
   // Tags on their way to the server, which a picture drawn now would be without.
@@ -525,7 +527,7 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                     width={photo.width}
                     height={photo.height}
                     alt=""
-                    onLoad={() => setImage("ready")}
+                    onLoad={(e) => { setImage("ready"); colours.onLoad(e) }}
                     onError={() => setImage("failed")}
                     onClick={tapPhoto}
                     className={`block w-full h-auto rounded-xl bg-surface-sunken touch-manipulation ${
@@ -544,18 +546,28 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                       key={`${spot.x}|${spot.y}`}
                       spot={spot}
                       selected={armedMark !== undefined && isAt(armedMark, spot)}
+                      colours={colours.colourAt(spot.x, spot.y)}
                     />
                   ))}
-                  {marks.filter((m) => !badges.some((spot) => isAt(m, spot))).map((m) => (
-                    <span
-                      key={m.productId}
-                      style={{ left: `${m.x * 100}%`, top: `${m.y * 100}%` }}
-                      // Never in the way of a tap, which the photo under it must get.
-                      className={`pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-full border-2 border-white shadow ${
-                        m.productId === armed?.id ? "z-10 bg-foreground ring-2 ring-brand" : "bg-brand"
-                      }`}
-                    />
-                  ))}
+                  {marks.filter((m) => !badges.some((spot) => isAt(m, spot))).map((m) => {
+                    // The one being moved keeps its own look, so it is told from the rest.
+                    const moving = m.productId === armed?.id
+                    const { fill, ink } = colours.colourAt(m.x, m.y)
+                    return (
+                      <span
+                        key={m.productId}
+                        style={{
+                          left: `${m.x * 100}%`,
+                          top: `${m.y * 100}%`,
+                          ...(!moving && { backgroundColor: fill, borderColor: ink }),
+                        }}
+                        // Never in the way of a tap, which the photo under it must get.
+                        className={`pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-full border-2 shadow ${
+                          moving ? "z-10 border-white bg-foreground ring-2 ring-brand" : ""
+                        }`}
+                      />
+                    )
+                  })}
                 </div>
                 {image === "failed" && (
                   <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 flex items-center justify-between gap-3 text-sm text-red-700">

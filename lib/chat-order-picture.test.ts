@@ -1,5 +1,8 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import sharp from "sharp"
 import { FIXTURES } from "./claims/fixtures"
 import { badgeCentre, renderMarkCrop, renderOrderPicture } from "./chat-order-picture"
@@ -28,7 +31,7 @@ test("a mark with nothing to order is not drawn", async () => {
 
 test("a mark with a count is drawn where it was placed", async () => {
   const bare = await renderOrderPicture(PHOTO, [])
-  const drawn = await renderOrderPicture(PHOTO, [{ x: 0.5, y: 0.5, count: 3 }])
+  const drawn = await renderOrderPicture(PHOTO, [{ x: 0.5, y: 0.5, count: 3 }], "red")
 
   const centre = await pixel(drawn, 800, 1066)
   assert.notDeepEqual(centre, await pixel(bare, 800, 1066))
@@ -82,4 +85,73 @@ test("a cut at the corner is still a full square", async () => {
   assert.deepEqual([meta.width, meta.height], [160, 160])
   // Slid inwards rather than cut short, so a mark just inside the corner shows the same square.
   assert.ok(corner.equals(await renderMarkCrop(PHOTO, 0.01, 0.01)))
+})
+
+// ─── A mark in the colour of what is under it ───────────────────────────────
+
+const near = (a: { r: number; g: number; b: number }, [r, g, b]: number[], by = 30) =>
+  Math.abs(a.r - r) <= by && Math.abs(a.g - g) <= by && Math.abs(a.b - b) <= by
+
+/** 1000 by 1000, so a badge has a radius of 45: a dark red left half, a pale yellow right half. */
+async function twoColours(run: (file: string) => Promise<void>) {
+  const dir = await mkdtemp(join(tmpdir(), "mark-colour-"))
+  try {
+    const half = (rgb: { r: number; g: number; b: number }) =>
+      sharp({ create: { width: 500, height: 1000, channels: 3, background: rgb } }).png().toBuffer()
+    const file = join(dir, "two.jpg")
+    await writeFile(file, await sharp({ create: { width: 1000, height: 1000, channels: 3, background: "#000" } })
+      .composite([
+        { input: await half({ r: 150, g: 20, b: 30 }), left: 0, top: 0 },
+        { input: await half({ r: 240, g: 230, b: 150 }), left: 500, top: 0 },
+      ])
+      .jpeg({ quality: 95 }).toBuffer())
+    await run(file)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+test("a badge is the colour of the product under it, with a rim and number that show on it", async () => {
+  await twoColours(async (file) => {
+    const drawn = await renderOrderPicture(file, [
+      { x: 0.25, y: 0.5, count: 1 },
+      { x: 0.75, y: 0.5, count: 1 },
+    ])
+    // Inside each circle, clear of the digit.
+    assert.ok(near(await pixel(drawn, 250 + 30, 500), [150, 20, 30]), JSON.stringify(await pixel(drawn, 280, 500)))
+    assert.ok(near(await pixel(drawn, 750 + 30, 500), [240, 230, 150]), JSON.stringify(await pixel(drawn, 780, 500)))
+    // On the rim: white round the dark one, dark round the light one, or they would not be seen.
+    assert.ok(isWhite(await pixel(drawn, 250 + 45, 500)), JSON.stringify(await pixel(drawn, 295, 500)))
+    assert.ok(near(await pixel(drawn, 750 + 45, 500), [17, 17, 17], 40), JSON.stringify(await pixel(drawn, 795, 500)))
+  })
+})
+
+test("the lines of a list of sizes take the colour under the spot too", async () => {
+  await twoColours(async (file) => {
+    const drawn = await renderOrderPicture(file, [
+      { x: 0.75, y: 0.5, count: 2, tag: "37" },
+      { x: 0.75, y: 0.5, count: 1, tag: "38" },
+    ])
+    const red = await renderOrderPicture(file, [
+      { x: 0.75, y: 0.5, count: 2, tag: "37" },
+      { x: 0.75, y: 0.5, count: 1, tag: "38" },
+    ], "red")
+    // Somewhere on the stack there is red in the one and none in the other.
+    const reds = async (jpeg: Buffer) => {
+      const { data } = await sharp(jpeg).extract({ left: 650, top: 440, width: 200, height: 120 }).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+      let n = 0
+      for (let i = 0; i < data.length; i += 3) if (isRed({ r: data[i], g: data[i + 1], b: data[i + 2] })) n++
+      return n
+    }
+    assert.ok(await reds(red) > 500)
+    assert.equal(await reds(drawn), 0)
+  })
+})
+
+test("the red of before is still there to go back to", async () => {
+  await twoColours(async (file) => {
+    const drawn = await renderOrderPicture(file, [{ x: 0.75, y: 0.5, count: 1 }], "red")
+    assert.ok(isRed(await pixel(drawn, 750 + 30, 500)))
+    assert.ok(isWhite(await pixel(drawn, 750 + 45, 500)))
+  })
 })
