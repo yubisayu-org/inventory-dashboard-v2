@@ -33,6 +33,8 @@ export interface PriceStart {
   operationalFee: number
   packingFee: number
   roundTo: number
+  /** Where these came from, for the form to say so: the fees are not hers to type there. */
+  from: "store" | "settings"
 }
 
 /** A country she can price in: one that has a rate. */

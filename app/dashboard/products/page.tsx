@@ -1,6 +1,8 @@
+import { Suspense } from "react"
 import PageShell from "@/components/PageShell"
 import PageHeader from "@/components/PageHeader"
-import ProductsPageClient from "./ProductsPageClient"
+import TableSkeleton from "@/components/TableSkeleton"
+import ProductsTabs from "./ProductsTabs"
 
 export default function ProductsPage() {
   return (
@@ -9,7 +11,10 @@ export default function ProductsPage() {
         title="Products"
         subtitle="Manage product catalogue and pricing"
       />
-      <ProductsPageClient />
+      {/* Which tab is open is read from the address, which is only known in the browser. */}
+      <Suspense fallback={<TableSkeleton />}>
+        <ProductsTabs />
+      </Suspense>
     </PageShell>
   )
 }

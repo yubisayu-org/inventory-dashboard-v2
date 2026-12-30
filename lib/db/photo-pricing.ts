@@ -120,6 +120,7 @@ export async function pricingStart(store: string, db: DBExecutor = sql): Promise
       operationalFee: last.operationalFee,
       packingFee: last.packingFee,
       roundTo,
+      from: "store",
     }
   }
   return {
@@ -130,6 +131,7 @@ export async function pricingStart(store: string, db: DBExecutor = sql): Promise
     operationalFee: defaults.operationalFee,
     packingFee: defaults.packingFee,
     roundTo,
+    from: "settings",
   }
 }
 

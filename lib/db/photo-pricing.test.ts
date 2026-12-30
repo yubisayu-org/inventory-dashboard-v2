@@ -94,6 +94,7 @@ test("the product is made the Profit Margin way, at the price the form showed", 
   assert.deepEqual(start, {
     countryId: start.countryId, gram: null, profitPct: Math.round(defaults.profitPct),
     operationalFee: defaults.operationalFee, packingFee: defaults.packingFee, roundTo: defaults.profitMarginRoundTo,
+    from: "settings",
   })
 
   const inputs = typed({ valas: 59.9, gram: 450, profitPct: 25 })
@@ -130,6 +131,7 @@ test("the next photo of a store starts on what its last product used", async () 
   assert.equal(start.profitPct, 22)
   assert.equal(start.operationalFee, 10000)
   assert.equal(start.packingFee, 0)
+  assert.equal(start.from, "store")
 
   const second = await makePhoto({ store })
   const inputs = typed()
