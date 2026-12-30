@@ -670,9 +670,9 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                         </button>
                       </p>
                       <ProductSearchPicker
-                        // The store with a space after it: what she types next narrows that
+                        // The photo's store, beside an empty box: what she types narrows that
                         // store down, since each word is looked for on its own.
-                        initialQuery={`${photo.store} `}
+                        scope={photo.store}
                         searchUrl={`/api/product-photos/products?event=${encodeURIComponent(event)}${allProducts ? "" : "&only=tobuy"}`}
                         stacked
                         emptyText={allProducts ? "No product matches." : "Nothing on the shopping list matches."}
