@@ -167,16 +167,16 @@ export default function ChatOrderTab({ event, onEventChange, search, onSearchCha
                       event={event}
                       how="save"
                       variant="secondary"
-                      onSentAll={() => void load()}
                       label={`Save the ${toShare.length} pictures of ${store}`}
                       className="shrink-0 px-3"
                     >
                       <DownloadIcon />
                     </ShareButton>
                   )}
-                  {/* Here as well as under the saved pictures: she goes to the chat app to
-                      send them, and the phone may have dropped this page by the time she is
-                      back. What she saved is remembered, the pictures on the page are not. */}
+                  {/* On the row, not among the saved pictures: it lands right under them, and it
+                      is still here when she is back from the chat app and the phone has
+                      dropped this page. What she saved is remembered, the pictures on the
+                      page are not. */}
                   {event && (
                     <SentAllButton
                       photoIds={own.map((p) => p.photo.id)}
