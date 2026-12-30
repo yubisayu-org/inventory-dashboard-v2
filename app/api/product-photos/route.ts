@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { NextRequest, NextResponse } from "next/server"
 import { requireSession, requireOwner } from "@/lib/api"
-import { createPhoto, getBoard, getProduct, withActor } from "@/lib/db"
+import { createPhoto, getBoard, getProduct, knownStore, withActor } from "@/lib/db"
 import { looksLikePhoto, prepareProductPhoto } from "@/lib/product-photo-image"
 import { deletePostImage, uploadPostImage } from "@/lib/storage"
 import { badRequest, failed, isLabel, parseId, photoInfo } from "./http"
@@ -43,6 +43,8 @@ export async function POST(req: NextRequest) {
 
   const label = form.get("label")
   if (!isLabel(label)) return badRequest("label must be chat or store")
+  // Added on the Products page, to wait for its price there.
+  const forPricing = form.get("forPricing") === "1"
   const given = form.get("productId")
   const productId = given ? parseId(given) : null
   if (given && productId === null) return badRequest("No such product")
@@ -57,6 +59,9 @@ export async function POST(req: NextRequest) {
       store = product.store
     } else if (!store) {
       return badRequest("A store is required")
+    } else {
+      // As her products spell it: typed "Muji" for "MUJI" it would be a second store.
+      store = await knownStore(store)
     }
 
     let prepared
@@ -75,7 +80,7 @@ export async function POST(req: NextRequest) {
       await uploadPostImage(imagePath, full, "image/jpeg")
       await uploadPostImage(thumbPath, thumb, "image/jpeg")
       const photo = await withActor(session.user.email, (tx) => createPhoto({
-        store, label, imagePath, thumbPath, width, height, createdBy: session.user.email ?? "",
+        store, label, imagePath, thumbPath, width, height, createdBy: session.user.email ?? "", forPricing,
       }, tx))
       return NextResponse.json({ photo: photoInfo(photo) })
     } catch (err) {

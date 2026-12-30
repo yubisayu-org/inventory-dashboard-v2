@@ -12,6 +12,8 @@ export interface PhotoInfo {
   label: "chat" | "store"
   width: number
   height: number
+  /** Added on the Products page to wait for its price. */
+  forPricing: boolean
 }
 
 export interface BoardMark {
@@ -134,6 +136,21 @@ export interface BoardPhoto {
   warnings: BoardWarning[]
   openSent: OpenSent[]
   toOrderTotal: number
+  /** How many products were priced on it. They have no place on it until they are marked. */
+  tied: number
+}
+
+/**
+ * Whether Chat Order lists the photo without being asked: something to buy on it, an order
+ * of it with the seller, pieces ordered on one of its products that is on no photo, or a
+ * photo that was added there and is not marked yet. A photo added for pricing is not there
+ * to be marked: it waits on the Products page, and comes here when something is ordered.
+ */
+export function needsHer(board: BoardPhoto): boolean {
+  return board.toOrderTotal > 0
+    || board.openSent.length > 0
+    || board.warnings.length > 0
+    || (board.marks.length === 0 && !board.photo.forPricing)
 }
 
 /** Stores A–Z; inside a store, photos with something to order first, then newest first. */
