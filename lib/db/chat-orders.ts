@@ -101,7 +101,8 @@ export async function getBoard(
     AND (${photoId}::int IS NULL OR ph.id = ${photoId})`
   const [photos, markRows, unmarked] = await Promise.all([
     sql<PhotoInfo[]>`
-      SELECT ph.id, ph.store, ph.label, ph.width, ph.height FROM product_photos ph
+      SELECT ph.id, ph.store, ph.label, ph.width, ph.height, ph.for_pricing AS "forPricing"
+        FROM product_photos ph
        WHERE ${wanted()}
        ORDER BY ph.id DESC`,
     sql<(Omit<BoardMark, "v" | "pending" | "withSeller" | "toOrder"> & { photoId: number; changedAt: Date })[]>`

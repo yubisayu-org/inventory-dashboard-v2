@@ -13,6 +13,8 @@ export interface ProductPhoto {
   thumbPath: string
   width: number
   height: number
+  /** Added on the Products page to wait for its price, not from the Shopping List. */
+  forPricing: boolean
   createdAt: string
 }
 
@@ -64,6 +66,7 @@ function mapPhotoRow(r: Record<string, unknown>): ProductPhoto {
     thumbPath: r.thumb_path as string,
     width: r.width as number,
     height: r.height as number,
+    forPricing: r.for_pricing as boolean,
     createdAt: tsToString(r.created_at as Date | null),
   }
 }
@@ -91,13 +94,14 @@ export async function createPhoto(
     width: number
     height: number
     createdBy: string
+    forPricing?: boolean
   },
   db: DBExecutor = sql,
 ): Promise<ProductPhoto> {
   const [r] = await db`
-    INSERT INTO product_photos (store, label, image_path, thumb_path, width, height, created_by)
+    INSERT INTO product_photos (store, label, image_path, thumb_path, width, height, created_by, for_pricing)
     VALUES (${input.store}, ${input.label}, ${input.imagePath}, ${input.thumbPath},
-            ${input.width}, ${input.height}, ${input.createdBy})
+            ${input.width}, ${input.height}, ${input.createdBy}, ${input.forPricing ?? false})
     RETURNING *`
   return mapPhotoRow(r)
 }

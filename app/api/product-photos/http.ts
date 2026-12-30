@@ -38,8 +38,8 @@ export async function findPhoto(id: string): Promise<ProductPhoto | null> {
 }
 
 /** The photo as a screen sees it: where its files are kept stays on the server. */
-export function photoInfo({ id, store, label, width, height }: ProductPhoto): PhotoInfo {
-  return { id, store, label, width, height }
+export function photoInfo({ id, store, label, width, height, forPricing }: ProductPhoto): PhotoInfo {
+  return { id, store, label, width, height, forPricing }
 }
 
 /** The body as an object. Anything else reads as an empty one, so the field checks refuse it. */

@@ -12,6 +12,8 @@ export interface PhotoInfo {
   label: "chat" | "store"
   width: number
   height: number
+  /** Added on the Products page to wait for its price. */
+  forPricing: boolean
 }
 
 export interface BoardMark {

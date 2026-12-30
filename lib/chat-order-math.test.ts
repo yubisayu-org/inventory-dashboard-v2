@@ -93,7 +93,7 @@ test("a size is guessed from the end of the label, else of the name", () => {
 
 function boardPhoto(id: number, store: string, toOrderTotal: number): BoardPhoto {
   return {
-    photo: { id, store, label: "chat", width: 1, height: 1 },
+    photo: { id, store, label: "chat", width: 1, height: 1, forPricing: false },
     marks: [], warnings: [], openSent: [], toOrderTotal,
   }
 }
