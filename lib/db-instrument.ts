@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks"
+import { gate, gateLimit, type Gate } from "./db-gate"
 
 /**
  * Per-request DB accounting, so "production feels sluggish" becomes a number.
@@ -68,23 +69,36 @@ function sqlText(strings: readonly string[] | undefined): string {
  * idempotent, guarded by `this.executed`) and the constructor-assigned
  * `resolve`/`reject` for the end stamp. Nothing runs that would not have run.
  */
-function track(query: unknown, label: string, ceilingMs: number): unknown {
+function track(query: unknown, label: string, ceilingMs: number, door: Gate | null): unknown {
   const q = query as {
     handle?: () => unknown
     resolve?: (x: unknown) => unknown
     reject?: (x: unknown) => unknown
     cancel?: () => unknown
     strings?: readonly string[]
+    /** The connection it was written to: set by the driver when it writes the query. */
+    state?: unknown
   }
   if (typeof q.handle !== "function" || typeof q.resolve !== "function") return query
 
   let start: number | undefined
   let ceiling: NodeJS.Timeout | undefined
+  // Asked for once only: a second `then` on the same query must neither take a second
+  // place at the gate nor start a second ceiling on a query that has already answered.
+  let asked = false
+  // Gives the query's place at the gate back. Set while it waits there or holds one.
+  let leave: (() => void) | undefined
+  // Whether the driver has been given the query. Until then it is only waiting at the gate.
+  let handed = false
   const bucket = stats.getStore()
 
   const handle = q.handle.bind(q)
+  const resolve = q.resolve.bind(q)
+  const reject = q.reject!.bind(q)
+
   q.handle = () => {
-    if (start === undefined) {
+    if (!asked) {
+      asked = true
       start = performance.now()
       // The caller is told no by us, not by the driver. `cancel()` is asked
       // too, and it helps when it can -- a query still in the driver's queue
@@ -97,19 +111,48 @@ function track(query: unknown, label: string, ceilingMs: number): unknown {
       // already settled, which is a no-op; the connection stays consistent
       // because the driver still reads the response off the wire. The timer
       // is unref'd so a pending ceiling never keeps the process alive.
+      //
+      // The time waited at the gate counts towards the ceiling, as the time in the driver's
+      // queue did before there was a gate: she is told no after the same wait either way.
       if (ceilingMs > 0) {
         ceiling = setTimeout(() => {
-          console.error(`[query-ceiling] ${label} gave up after ${ceilingMs}ms — ${sqlText(q.strings)}`)
-          try { q.cancel?.() } catch { /* best effort */ }
-          q.reject!(Object.assign(
+          const where = door ? ` (${door.count().inside} of ${door.limit} at once, ${door.count().waiting} waiting)` : ""
+          console.error(`[query-ceiling] ${label} gave up after ${ceilingMs}ms${where} — ${sqlText(q.strings)}`)
+          if (!door) {
+            // No gate: as it was before there was one.
+            try { q.cancel?.() } catch { /* best effort */ }
+          } else if (!handed) {
+            // Still waiting at the gate, so the driver has never seen it: it leaves the
+            // line and that is the end of it.
+            leave?.()
+            leave = undefined
+          } else if (q.state) {
+            // On a connection. The database is asked to stop, and the query keeps its
+            // place until the driver hears back or the connection closes, because until
+            // then that connection can run nothing else. Giving the place away would hand
+            // the driver a query it has no free connection for, which is the very thing
+            // the gate is there to prevent.
+            try { q.cancel?.() } catch { /* best effort */ }
+          } else {
+            // With the driver but not yet written: its connection is still signing in.
+            // It is NOT cancelled. The driver, handed a cancelled query by a connection
+            // that has just opened, drops the query and never frees the connection, which
+            // is then lost until its lifetime ends. So the query is left to run when the
+            // connection opens, with nobody waiting for the answer, and keeps its place
+            // until then. She has been told there was no answer, which was true.
+          }
+          finish()
+          reject(Object.assign(
             new Error(`canceling statement: no answer after ${ceilingMs}ms`),
             { code: "57014", name: "QueryCeilingError" },
           ))
         }, ceilingMs)
         ceiling.unref()
       }
+      // With room at the gate this runs here and now, as it did before there was one.
+      if (door) leave = door.enter(() => { handed = true; void handle() })
+      else { handed = true; void handle() }
     }
-    return handle()
   }
 
   const finish = () => {
@@ -127,10 +170,11 @@ function track(query: unknown, label: string, ceilingMs: number): unknown {
     }
   }
 
-  const resolve = q.resolve.bind(q)
-  const reject = q.reject!.bind(q)
-  q.resolve = (x: unknown) => (finish(), resolve(x))
-  q.reject = (x: unknown) => (finish(), reject(x))
+  // Called by the driver: the answer, an error, the connection closing, or a query dropped
+  // unsent. In every case the query is no longer on a connection.
+  const done = () => { finish(); leave?.(); leave = undefined }
+  q.resolve = (x: unknown) => (done(), resolve(x))
+  q.reject = (x: unknown) => (done(), reject(x))
 
   return query
 }
@@ -144,15 +188,20 @@ function track(query: unknown, label: string, ceilingMs: number): unknown {
  * lifecycle, and are passed straight through. Queries issued inside `sql.begin(tx => …)` use the driver's
  * own transaction handle, not this proxy, so they are counted only as the one
  * outer call — transactions here are writes, not the read paths under suspicion.
+ *
+ * Every query also passes the pool's gate (lib/db-gate.ts), which keeps the driver from
+ * being given more than it has connections for. A transaction holds one place for as long
+ * as it holds its connection; the queries inside it run on that connection and take none.
  */
 export function instrument<T extends object>(sql: T, label: string, opts: InstrumentOptions = {}): T {
   const ceilingMs = opts.ceilingMs ?? QUERY_CEILING_MS
+  const door = doorOf(sql)
   return new Proxy(sql, {
     apply(target, thisArg, args: unknown[]) {
       const out = Reflect.apply(target as unknown as (...a: unknown[]) => unknown, thisArg, args)
       const first = args[0] as { raw?: unknown } | undefined
       const isTagged = Array.isArray(first) && Array.isArray(first.raw)
-      return isTagged ? track(out, label, ceilingMs) : out
+      return isTagged ? track(out, label, ceilingMs, door) : out
     },
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver)
@@ -164,10 +213,56 @@ export function instrument<T extends object>(sql: T, label: string, opts: Instru
       // SQL as a string, so the busiest read paths reach the database ONLY this
       // way — and their query time was being reported as application time.
       if (prop === "unsafe" || prop === "file") {
-        return (...args: unknown[]) => track(bound(...args), label, ceilingMs)
+        return (...args: unknown[]) => track(bound(...args), label, ceilingMs, door)
+      }
+      // A transaction and a reserved connection each keep one connection to themselves
+      // until they are over, so each holds one place at the gate for as long.
+      if (door && prop === "begin") {
+        return async (...args: unknown[]) => {
+          const leave = await entered(door)
+          try { return await bound(...args) } finally { leave() }
+        }
+      }
+      if (door && prop === "reserve") {
+        return async (...args: unknown[]) => {
+          const leave = await entered(door)
+          try {
+            const reserved = await bound(...args) as { release: () => unknown }
+            const release = reserved.release.bind(reserved)
+            reserved.release = () => { leave(); return release() }
+            return reserved
+          } catch (err) {
+            leave()
+            throw err
+          }
+        }
       }
       return bound
     },
+  })
+}
+
+// One gate for each pool, however many times it is wrapped: the connections are the
+// pool's, so the count has to be too.
+const doors = new WeakMap<object, Gate>()
+
+/** `QUERY_GATE=0` takes the gate away without a release, should it ever be the problem. */
+const GATE_ON = process.env.QUERY_GATE !== "0"
+
+function doorOf(sql: object): Gate | null {
+  if (!GATE_ON) return null
+  const max = (sql as { options?: { max?: unknown } }).options?.max
+  // Not a postgres.js pool (a stand-in in a test): nothing to count against.
+  if (typeof max !== "number" || !(max > 0)) return null
+  let door = doors.get(sql)
+  if (!door) doors.set(sql, door = gate(gateLimit(max)))
+  return door
+}
+
+/** Resolves, once there is room, with how to leave. */
+function entered(door: Gate): Promise<() => void> {
+  return new Promise((resolve) => {
+    const leave = door.enter(() => queueMicrotask(() => resolve(leave)))
   })
 }
 

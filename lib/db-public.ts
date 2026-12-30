@@ -1,5 +1,6 @@
 import postgres from "postgres"
 import { instrument } from "./db-instrument"
+import { connectionLifetime } from "./db-gate"
 
 // Dedicated connection for the PUBLIC, no-login invoice recap endpoint
 // (app/api/public/invoice). It uses the `invoice_reader` role — SELECT-only and
@@ -12,12 +13,16 @@ const connectionString = process.env.INVOICE_READER_DATABASE_URL!
 const isLocalDb = /@(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(connectionString)
 
 const publicSql = postgres(connectionString, {
-  // Low ceiling: this is a single read per request on a low-traffic path.
-  max: 3,
+  // Low ceiling: this is a low-traffic path. Five, so that three queries can run at once:
+  // the pool's gate (lib/db-gate.ts) keeps two connections spare, and an invoice asks four
+  // queries together. With three connections it would have run them one at a time.
+  max: 5,
   // Keep connections warm between bursts to cut reconnect churn (auth +
   // type-introspection re-runs). See lib/db-pool.ts for the full rationale.
   idle_timeout: 300,
-  max_lifetime: 60 * 30,
+  // A length of its own for each connection: see connectionLifetime. The driver takes a
+  // function here, though its types only say a number.
+  max_lifetime: connectionLifetime as unknown as number,
   connect_timeout: 10,
   ssl: isLocalDb ? false : "require",
   // Same transaction-mode pooler constraint as the main pool.
