@@ -11,6 +11,7 @@ import AddPhotosSheet from "./AddPhotosSheet"
 import { SentAllButton, ShareButton } from "./OrderControls"
 import PhotoSheet from "./PhotoSheet"
 import SpotBadge from "./SpotBadge"
+import { usePhotoColours } from "./usePhotoColours"
 
 /** A photo that is here only for its open order is bought from the list, not sent to a seller. */
 const toBeOrdered = (board: BoardPhoto) => board.photo.label === "chat" && board.toOrderTotal > 0
@@ -243,6 +244,7 @@ function PhotoCard({ board, event, onOpen }: {
   // Without a trip there is nothing to order on any of them, and dimming all would say nothing.
   const dimmed = event !== "" && toOrderTotal === 0
   const unplaced = warnings.reduce((sum, w) => sum + w.pending, 0)
+  const colours = usePhotoColours()
 
   return (
     <article className="min-w-0 rounded-lg border border-cream-border bg-white p-1.5 flex flex-col gap-1">
@@ -258,6 +260,8 @@ function PhotoCard({ board, event, onOpen }: {
         {/* eslint-disable-next-line @next/next/no-img-element -- our own stored photo, behind
             the sign-in; next/image could not fetch it. */}
         <img
+          ref={colours.ref}
+          onLoad={colours.onLoad}
           src={`/api/product-photos/${photo.id}/image?size=thumb`}
           width={photo.width}
           height={photo.height}
@@ -268,8 +272,14 @@ function PhotoCard({ board, event, onOpen }: {
         {/* One number a spot, its sizes added up: a list of sizes cannot be read at this size,
             and the opened photo has it. A number follows its mark to where the crop put it; one
             whose mark was cut away is pulled back to the edge by the badge itself. */}
-        {spotTotals(marks.map((m) => ({ ...coverPoint(m, photo.width, photo.height), count: m.toOrder }))).map((spot) => (
-          <SpotBadge key={`${spot.x}|${spot.y}`} spot={spot} />
+        {spotTotals(marks.map((m) => ({ x: m.x, y: m.y, count: m.toOrder }))).map((spot) => (
+          <SpotBadge
+            key={`${spot.x}|${spot.y}`}
+            spot={{ ...spot, ...coverPoint(spot, photo.width, photo.height) }}
+            // Of where the mark is on the photo, not of where the crop left its number: one
+            // whose mark was cut away keeps the colour of its product.
+            colours={colours.colourAt(spot.x, spot.y)}
+          />
         ))}
         {marks.length === 0 && (
           <span className="absolute inset-0 flex items-center justify-center p-1">
