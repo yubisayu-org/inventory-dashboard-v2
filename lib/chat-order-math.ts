@@ -65,6 +65,21 @@ export function spotsOf(marks: { x: number; y: number; tag: string; count: numbe
   )
 }
 
+/**
+ * A spot as one number: everything to buy there, its sizes added up. For a photo shown too
+ * small to read a list of sizes on. A spot with nothing to buy is left off.
+ */
+export function spotTotals(marks: { x: number; y: number; count: number }[]): Spot[] {
+  const totals = new Map<string, Spot>()
+  for (const { x, y, count } of marks) {
+    if (count <= 0) continue
+    const key = `${x}|${y}`
+    const spot = totals.get(key) ?? { x, y, number: 0, lines: [] }
+    totals.set(key, { ...spot, number: (spot.number ?? 0) + count })
+  }
+  return [...totals.values()]
+}
+
 const SIZE = /^(\d{1,3}(\.5|½)?|XXS|XS|S|M|L|XL|XXL|XXXL)$/i
 
 /**

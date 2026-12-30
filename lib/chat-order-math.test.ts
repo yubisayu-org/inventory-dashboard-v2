@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import {
-  chatLines, groupBoard, guessTag, overtaken, parseShown, spotsOf, toOrder, type BoardPhoto, type OpenSent,
+  chatLines, groupBoard, guessTag, overtaken, parseShown, spotsOf, spotTotals, toOrder, type BoardPhoto, type OpenSent,
 } from "./chat-order-math"
 
 test("a picture asks for what is not already with the seller, and never less than nothing", () => {
@@ -47,6 +47,35 @@ test("a count of nothing is left off, and a spot with only nothing is absent", (
       { x: 0.5, y: 0.5, tag: "", count: 0 },
     ]),
     [{ x: 0.1, y: 0.1, number: null, lines: [{ tag: "37", count: 2 }] }],
+  )
+})
+
+test("on a small card a spot is one number: its sizes added up", () => {
+  assert.deepEqual(
+    spotTotals([
+      { x: 0.4, y: 0.3, count: 2 },
+      { x: 0.4, y: 0.3, count: 5 },
+      { x: 0.4, y: 0.3, count: 3 },
+      { x: 0.1, y: 0.4, count: 1 },
+      { x: 0.8, y: 0.5, count: 4 },
+    ]),
+    [
+      { x: 0.4, y: 0.3, number: 10, lines: [] },
+      { x: 0.1, y: 0.4, number: 1, lines: [] },
+      { x: 0.8, y: 0.5, number: 4, lines: [] },
+    ],
+  )
+})
+
+test("a spot with nothing to buy has no number on a small card", () => {
+  assert.deepEqual(
+    spotTotals([
+      { x: 0.4, y: 0.3, count: 0 },
+      { x: 0.4, y: 0.3, count: 2 },
+      { x: 0.6, y: 0.6, count: 0 },
+      { x: 0.7, y: 0.7, count: -1 },
+    ]),
+    [{ x: 0.4, y: 0.3, number: 2, lines: [] }],
   )
 })
 

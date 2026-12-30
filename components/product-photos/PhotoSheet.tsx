@@ -570,6 +570,13 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                   </div>
                 )}
 
+                {/* The card is too small to name them. */}
+                {board.warnings.map((w) => (
+                  <p key={w.productId} className="text-sm text-amber-700 break-words">
+                    {w.pending} pcs ordered on {w.name} — not on any photo
+                  </p>
+                ))}
+
                 <section aria-label="Order" className="empty:hidden">
                   <OrderControls
                     board={board}
