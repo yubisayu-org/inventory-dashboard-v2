@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { requireSession, requireOwner } from "@/lib/api"
 import { getDuplicateFormRowsForEvent, bulkUpdatePurchase, appendExcessPurchase, withActor, fetchPaidStatusMap, PAID_PRIORITY_RANK, type PaidStatus } from "@/lib/db"
+import { closeBoughtSent } from "@/lib/db/chat-order-close"
 
 type ItemLine = { item: string; qty: number }
 type UpdatedRow = { rowNumber: number; customer: string; oldUnitBuy: number; unitBuy: number }
@@ -119,10 +120,14 @@ export async function POST(req: NextRequest) {
     }
 
     await Promise.all([
-      withActor(session.user.email, (tx) => bulkUpdatePurchase(
-        allUpdates.map(({ rowNumber, unitBuy, receipt: r }) => ({ rowNumber, unitBuy, receipt: r })),
-        tx,
-      )),
+      withActor(session.user.email, async (tx) => {
+        await bulkUpdatePurchase(
+          allUpdates.map(({ rowNumber, unitBuy, receipt: r }) => ({ rowNumber, unitBuy, receipt: r })),
+          tx,
+        )
+        // Marked Purchased here, so a picture sent to a seller for the same pieces is over.
+        await closeBoughtSent(event, tx)
+      }),
       withActor(session.user.email, (tx) => appendExcessPurchase(excessRows, tx)),
     ])
 

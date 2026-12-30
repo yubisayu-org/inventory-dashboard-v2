@@ -4,6 +4,7 @@ import { refundForReduction, invoiceTotalsNow, type MarkReduction } from "./mark
 import { reconcileParcelPlan } from "./parcel-plan"
 import { allocateFifo } from "../fifo-fill"
 import type { DBExecutor } from "./actor"
+import { closeBoughtSent } from "./chat-order-close"
 
 // ─── Shopping List ────────────────────────────────────────────────────────
 
@@ -457,6 +458,8 @@ export async function markProductOutOfStock(data: {
         WHERE id = ${o.id}
       `
     }
+    // What will not come is not waited for: a picture sent for only these is over.
+    await closeBoughtSent(data.event, tx)
   })
 
   // Same reason as the arrival paths: the order shrank, so what the parcels
@@ -530,6 +533,8 @@ export async function markProductBought(data: {
         VALUES (${data.event}, ${data.productName}, ${excessUnits}, ${data.receipt})
       `
     }
+    // Bought here, so a picture sent to a seller for the same pieces has nothing left to ask.
+    await closeBoughtSent(data.event, tx)
   }
 
   if (db) {

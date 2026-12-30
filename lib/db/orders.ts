@@ -2,6 +2,7 @@ import sql from "../db-pool"
 import { tsToString, normalizeCustomer } from "./helpers"
 import { fetchPaidStatusMap, compareOrderPriority } from "./shopping-list"
 import type { DBExecutor } from "./actor"
+import { closeBoughtSent } from "./chat-order-close"
 import { ensureFamilyFor } from "./product-families"
 import { variantLabelFor } from "../family-labels"
 import type { SheetOptions, ItemOption, OrderRow, FormRow, ExcessRow, ExcessReason, PurchaseUpdate, ArriveUpdate, DispatchUpdate, ExcessDispatchUpdate, ExcessArriveUpdate } from "./types"
@@ -1469,6 +1470,8 @@ export async function applyExcessToShoppingItem(
     entries.map(([rowNumber, d]) => ({ rowNumber, unitBuy: d.unitBuy, receipt: d.receipt })),
     db,
   )
+  // Filled from stock she already has, so a picture sent for the same pieces is over.
+  await closeBoughtSent(data.event, db)
   await bulkUpdateArrive(
     entries.map(([rowNumber, d]) => ({ rowNumber, unitArrive: (origUnitArrive.get(rowNumber) ?? 0) + d.arriveDelta })),
     db,
