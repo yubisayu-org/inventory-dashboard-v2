@@ -58,3 +58,25 @@ export async function sharePictures(
   }
   return { toSave: files.map((file) => URL.createObjectURL(file)), shown }
 }
+
+// ─── On a computer ──────────────────────────────────────────────────────────
+//
+// A computer has what a phone lacks: a file can be put straight into its downloads. So
+// nothing is shown for saving by hand.
+
+type Shown = Record<number, number> | null
+
+/** Saves the picture as a file, the way a download link does. Resolves to what it asked for. */
+export async function downloadPicture(picture: { url: string; filename: string }): Promise<Shown> {
+  const { file, shown } = await fetchPicture(picture)
+  const url = URL.createObjectURL(file)
+  const link = document.createElement("a")
+  link.href = url
+  link.download = picture.filename
+  document.body.append(link)
+  link.click()
+  link.remove()
+  // The browser needs it for a moment after the click; a minute is far more than it takes.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
+  return shown
+}

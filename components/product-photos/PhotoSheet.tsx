@@ -3,9 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import Button from "@/components/Button"
 import ProductSearchPicker from "@/components/ProductSearchPicker"
-import OrderControls from "@/components/product-photos/OrderControls"
+import IconButton, { ICONS } from "@/components/product-photos/IconButton"
+import { useOrder } from "@/components/product-photos/OrderControls"
+import { PictureButtons, ProductTable, SavedPicture, SheetMenu, stepOf, usePictureActions } from "@/components/product-photos/PhotoSheetParts"
 import SpotBadge from "@/components/product-photos/SpotBadge"
 import { usePhotoColours } from "@/components/product-photos/usePhotoColours"
+import { useIsComputer } from "@/hooks/useIsComputer"
 import { useModalDismiss } from "@/hooks/useModalDismiss"
 import { guessTag, spotsOf, type BoardMark, type BoardPhoto } from "@/lib/chat-order-math"
 import { nearestSpot, sharedSpot, spotsWithin, tapToPoint } from "@/lib/photo-tap"
@@ -68,6 +71,10 @@ async function callOrThrow(url: string, method?: string, body?: unknown) {
  * `placingProductId` opens the sheet with that product already chosen. `onChanged` is called
  * after every saved change, and before `onClose` when the photo was deleted. It can also come
  * just after `onClose`, for a tag that was still being typed when the sheet was closed.
+ *
+ * With the photo is one list of its products, and one main button for the step she is at
+ * with the seller. On a computer the list is beside the photo and the button at its foot; on
+ * a phone the list is under the photo and the button stays at the bottom of the screen.
  */
 export default function PhotoSheet({ photoId, event, placingProductId, onChanged, onClose }: {
   photoId: number
@@ -106,6 +113,12 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
   const loads = useRef(0)
   // Tags on their way to the server, which a picture drawn now would be without.
   const tagSaves = useRef(new Set<Promise<unknown>>())
+  const computer = useIsComputer()
+  const [menu, setMenu] = useState(false)
+  // Where a phone keeps the main button: under the part that scrolls.
+  const [bar, setBar] = useState<HTMLDivElement | null>(null)
+  const order = useOrder(board, photoId, event, () => void changed())
+  const actions = usePictureActions({ photoId, event, order, beforePicture: tagsSaved, onError: setError })
 
   const url = `/api/product-photos/${photoId}`
 
@@ -179,7 +192,12 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
   }
 
   // Escape steps back out of placing before it closes the sheet.
-  useModalDismiss(() => { if (armed || pin || joining || sizing) disarm(); else close() })
+  useModalDismiss(() => {
+    if (actions.saved) actions.done()
+    else if (menu) setMenu(false)
+    else if (armed || pin || joining || sizing) disarm()
+    else close()
+  })
 
   // The list of products sits below the photo on a phone, and the next tap belongs on it.
   useEffect(() => {
@@ -397,6 +415,38 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
 
   const photo = board?.photo
   const otherLabel = photo?.label === "chat" ? "store" : "chat"
+  const orderError = order.message ?? order.openMessage
+  const step = board ? stepOf(board, event, order) : null
+  // A product that is on no photo is a row of the list, with its own pin.
+  const unplaced = new Set((board?.warnings ?? []).map((w) => w.productId))
+  const family = suggestions.filter((s) => !unplaced.has(s.id))
+
+  const picker = searching && photo && (
+    // The picker is sized for a mouse; on a phone it is used with a thumb.
+    <div
+      ref={pickerRef}
+      // Tall from the start on a phone: scrolled into view while it is still only its box,
+      // the products found a moment later would be out of sight.
+      className="min-h-80 md:min-h-0 [&_button]:shrink-0 [&_button]:min-h-11 md:[&_button]:min-h-0 [&_input]:min-h-11 md:[&_input]:min-h-0"
+    >
+      <p className="mb-2 flex flex-wrap items-center gap-x-2 text-xs text-muted-strong">
+        {allProducts ? "All products." : "Only products on the shopping list, not on a photo yet."}
+        <button type="button" onClick={() => setAllProducts(!allProducts)} className="text-brand hover:underline">
+          {allProducts ? "Only the shopping list" : "Show all products"}
+        </button>
+      </p>
+      <ProductSearchPicker
+        // The photo's store, beside an empty box: what she types narrows that store down,
+        // since each word is looked for on its own.
+        scope={photo.store}
+        searchUrl={`/api/product-photos/products?event=${encodeURIComponent(event)}${allProducts ? "" : "&only=tobuy"}`}
+        stacked
+        emptyText={allProducts ? "No product matches." : "Nothing on the shopping list matches."}
+        alreadyAddedIds={new Set(marks.map((m) => m.productId))}
+        onPick={({ id }) => pick(id)}
+      />
+    </div>
+  )
 
   return (
     <div
@@ -413,11 +463,22 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
         <div className="shrink-0 flex items-center gap-2 pl-5 pr-2 pb-2 pt-[calc(0.5rem+env(safe-area-inset-top))] md:pt-2 border-b border-cream-border">
           <div className="flex-1 min-w-0">
             <h3 className="text-base md:text-sm font-semibold text-foreground truncate">{photo?.store ?? "Photo"}</h3>
-            {photo && <p className="text-xs text-muted">{LABEL_NAMES[photo.label]}</p>}
+            {/* The list it is in goes without saying when she opened it from there. */}
+            {photo && <p className="text-xs text-muted truncate">{event || LABEL_NAMES[photo.label]}</p>}
           </div>
-          <IconButton label="Close" onClick={close}>
-            <path d="M18 6 6 18M6 6l12 12" />
-          </IconButton>
+          {board && photo && (
+            <SheetMenu
+              open={menu}
+              onOpen={setMenu}
+              openSent={board.openSent}
+              order={order}
+              otherLabelName={LABEL_NAMES[otherLabel]}
+              busy={busy}
+              onRelabel={() => relabel(otherLabel)}
+              onDelete={deletePhoto}
+            />
+          )}
+          <IconButton label="Close" onClick={close}>{ICONS.close}</IconButton>
         </div>
 
         {/* Outside the part that scrolls, so it is in view wherever she is in the list, and
@@ -508,12 +569,15 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
         {error && (
           <div role="alert" className="shrink-0 px-5 py-2.5 border-b border-red-200 bg-red-50 text-sm text-red-700">{error}</div>
         )}
+        {orderError && (
+          <div role="alert" className="shrink-0 px-5 py-2.5 border-b border-red-200 bg-red-50 text-sm text-red-700">{orderError}</div>
+        )}
 
         <div className="flex-1 min-h-0 overflow-y-auto px-5 pt-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
           {!board || !photo ? (
             !error && <p className="text-sm text-faint">Loading…</p>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-start">
+            <div className={`grid gap-5 ${computer ? "grid-cols-[2fr_3fr]" : "grid-cols-1 items-start"}`}>
               <div className="flex flex-col gap-4 min-w-0">
                 {/* This box is exactly the picture, with no border or padding of its own:
                     a mark is a share of it, both when it is tapped and when it is drawn. */}
@@ -534,6 +598,10 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                       image !== "ready" ? "" : armed || pin ? "cursor-crosshair ring-2 ring-brand" : "cursor-crosshair"
                     }`}
                   />
+                  {/* Out of the way while a product is being placed: the corner can be tapped too. */}
+                  {image === "ready" && !armed && !pin && !joining && !sizing && (
+                    <PictureButtons step={step} order={order} actions={actions} computer={computer} />
+                  )}
                   {pending && (
                     // The place waiting for its product: hollow, so it is not taken for a mark.
                     <span
@@ -581,70 +649,45 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                     </Button>
                   </div>
                 )}
-
-                {/* The card is too small to name them. */}
-                {board.warnings.map((w) => (
-                  <p key={w.productId} className="text-sm text-amber-700 break-words">
-                    {w.pending} pcs ordered on {w.name} — not on any photo
-                  </p>
-                ))}
               </div>
 
-              <div className="flex flex-col gap-4 min-w-0">
-                {/* First in this column, not under the picture: on a computer the picture is
-                    tall and this column short, so the seller's answer sat below the fold with
-                    blank space beside the picture. On a phone the columns are stacked, and it
-                    still comes right after the picture. */}
-                <section aria-label="Order" className="empty:hidden">
-                  <OrderControls
-                    board={board}
-                    event={event}
-                    beforeShare={tagsSaved}
-                    onChanged={() => void changed()}
-                  />
-                </section>
-                <div>
-                  <h4 className="text-sm font-semibold text-foreground">Products on this photo</h4>
-                  {marks.length === 0 ? (
-                    <p className="text-xs text-faint mt-1">None yet. Tap the photo where a product sits, then choose it.</p>
-                  ) : (
-                    <ul className="mt-1 divide-y divide-cream-border">
-                      {marks.map((m) => (
-                        <li key={m.productId} className="flex items-center gap-1 py-1.5">
-                          <span className="flex-1 min-w-0 text-sm text-foreground break-words">{m.name}</span>
-                          {/* Keyed by the tag as well, so that a tag changed elsewhere shows here. */}
-                          <TagField key={m.tag} mark={m} onSave={(tag) => saveTag(m.productId, tag)} />
-                          <IconButton
-                            label={`Move ${m.name}`}
-                            pressed={m.productId === armed?.id}
-                            disabled={busy}
-                            onClick={() => (m.productId === armed?.id ? disarm() : choose(productOf(m)))}
-                          >
-                            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0Z" />
-                            <circle cx="12" cy="10" r="3" />
-                          </IconButton>
-                          <IconButton label={`Remove ${m.name}`} disabled={busy} onClick={() => removeMark(m.productId)}>
-                            <path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6" />
-                          </IconButton>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-
-                {suggestions.length > 0 && (
-                  <div>
-                    <h4 className="text-xs font-medium text-muted mb-1.5">From the same family</h4>
-                    <div className="flex flex-wrap gap-2">
-                      {suggestions.map((s) => (
+              <ProductTable
+                board={board}
+                event={event}
+                step={step}
+                order={order}
+                actions={actions}
+                computer={computer}
+                bar={bar}
+                colourAt={colours.colourAt}
+                armedId={armed?.id ?? null}
+                busy={busy}
+                onMove={(row) => (row.productId === armed?.id ? disarm() : row.mark && choose(productOf(row.mark)))}
+                onPlace={(row) => (row.productId === armed?.id ? disarm() : void pick(row.productId))}
+                onRemove={removeMark}
+                onSaveTag={saveTag}
+              >
+                <div className="flex items-start justify-between gap-3 py-2">
+                  <button
+                    type="button"
+                    aria-expanded={searching}
+                    onClick={() => setSearching(!searching)}
+                    className="shrink-0 min-h-11 md:min-h-0 py-1 text-base md:text-sm font-semibold text-brand hover:underline"
+                  >
+                    {searching ? "Close search" : "+ Add product"}
+                  </button>
+                  {family.length > 0 && (
+                    <p className="min-h-11 md:min-h-0 flex flex-wrap items-center justify-end gap-1.5 text-xs text-muted">
+                      Same family:
+                      {family.map((s) => (
                         <button
                           key={s.id}
                           type="button"
                           disabled={busy}
                           title={s.name}
                           aria-pressed={s.id === armed?.id}
-                          onClick={() => choose(s)}
-                          className={`min-h-11 md:min-h-0 max-w-full px-3 py-1.5 rounded-lg border text-sm text-left break-words transition-colors disabled:opacity-50 ${
+                          onClick={() => (s.id === armed?.id ? disarm() : choose(s))}
+                          className={`max-w-full px-2.5 py-1.5 md:px-2 md:py-0.5 rounded-md border text-sm md:text-xs text-left break-words transition-colors disabled:opacity-50 ${
                             s.id === armed?.id
                               ? "bg-brand text-white border-brand"
                               : "border-cream-border text-muted-strong hover:border-brand hover:text-brand"
@@ -653,68 +696,22 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                           {s.variantLabel || s.name}
                         </button>
                       ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex flex-col gap-2">
-                  <Button
-                    variant="secondary"
-                    aria-expanded={searching}
-                    onClick={() => setSearching(!searching)}
-                    className="min-h-11 md:min-h-0"
-                  >
-                    {searching ? "Close search" : "Add product"}
-                  </Button>
-                  {searching && (
-                    // The picker is sized for a mouse; here it is used with a thumb.
-                    <div
-                      ref={pickerRef}
-                      // Tall from the start on a phone: scrolled into view while it is still
-                      // only its box, the products found a moment later would be out of sight.
-                      className="min-h-80 md:min-h-0 [&_button]:shrink-0 [&_button]:min-h-11 md:[&_button]:min-h-0 [&_input]:min-h-11 md:[&_input]:min-h-0 [&_input]:text-base md:[&_input]:text-sm"
-                    >
-                      <p className="mb-2 flex flex-wrap items-center gap-x-2 text-xs text-muted-strong">
-                        {allProducts ? "All products." : "Only products on the shopping list, not on a photo yet."}
-                        <button
-                          type="button"
-                          onClick={() => setAllProducts(!allProducts)}
-                          className="text-brand hover:underline"
-                        >
-                          {allProducts ? "Only the shopping list" : "Show all products"}
-                        </button>
-                      </p>
-                      <ProductSearchPicker
-                        // The photo's store, beside an empty box: what she types narrows that
-                        // store down, since each word is looked for on its own.
-                        scope={photo.store}
-                        searchUrl={`/api/product-photos/products?event=${encodeURIComponent(event)}${allProducts ? "" : "&only=tobuy"}`}
-                        stacked
-                        emptyText={allProducts ? "No product matches." : "Nothing on the shopping list matches."}
-                        alreadyAddedIds={new Set(marks.map((m) => m.productId))}
-                        onPick={({ id }) => pick(id)}
-                      />
-                    </div>
+                    </p>
                   )}
                 </div>
-
-                <div className="flex flex-wrap gap-2 pt-4 border-t border-cream-border">
-                  <Button variant="secondary" disabled={busy} onClick={() => relabel(otherLabel)} className="min-h-11 md:min-h-0">
-                    Move to {LABEL_NAMES[otherLabel]}
-                  </Button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={deletePhoto}
-                    className="min-h-11 md:min-h-0 px-4 py-2 rounded-lg border border-red-200 text-sm font-semibold text-red-600 disabled:opacity-50"
-                  >
-                    Delete photo
-                  </button>
-                </div>
-              </div>
+                {picker}
+              </ProductTable>
             </div>
           )}
         </div>
+        {!computer && (
+          // Empty, it is not there: the list fills it with the main button of the step.
+          <div
+            ref={setBar}
+            className="shrink-0 empty:hidden flex items-center gap-2 px-5 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] border-t border-cream-border bg-white shadow-[0_-4px_14px_rgba(34,31,28,0.06)]"
+          />
+        )}
+        {actions.saved && <SavedPicture url={actions.saved} onDone={actions.done} />}
       </div>
     </div>
   )
@@ -724,32 +721,6 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
 async function fetchProduct(id: number): Promise<Product> {
   const { product } = await callOrThrow(`/api/sheets/products/${id}`)
   return { id: product.id, name: product.name, variantLabel: product.variantLabel }
-}
-
-function IconButton({ label, pressed, disabled, onClick, children }: {
-  label: string
-  pressed?: boolean
-  disabled?: boolean
-  onClick: () => void
-  children: React.ReactNode
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      aria-pressed={pressed}
-      disabled={disabled}
-      onClick={onClick}
-      className={`shrink-0 w-11 h-11 md:w-9 md:h-9 inline-flex items-center justify-center rounded-lg transition-colors disabled:opacity-50 ${
-        pressed ? "bg-brand text-white" : "text-muted hover:text-brand"
-      }`}
-    >
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        {children}
-      </svg>
-    </button>
-  )
 }
 
 function JoinTag({ name, value, onChange }: { name: string; value: string; onChange: (tag: string) => void }) {
@@ -764,29 +735,5 @@ function JoinTag({ name, value, onChange }: { name: string; value: string; onCha
         className={`w-24 shrink-0 ${tagInputCls}`}
       />
     </label>
-  )
-}
-
-/** Saved when she leaves the field or presses Enter. */
-function TagField({ mark, onSave }: { mark: BoardMark; onSave: (tag: string) => Promise<boolean> }) {
-  const [tag, setTag] = useState(mark.tag)
-
-  async function commit() {
-    const next = tag.trim()
-    if (next === mark.tag) setTag(next)
-    else if (!(await onSave(next))) setTag(mark.tag)
-  }
-
-  return (
-    <input
-      value={tag}
-      onChange={(e) => setTag(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur() }}
-      maxLength={MAX_TAG_LENGTH}
-      placeholder="Tag"
-      aria-label={`Tag for ${mark.name}`}
-      className={`w-20 shrink-0 ${tagInputCls}`}
-    />
   )
 }

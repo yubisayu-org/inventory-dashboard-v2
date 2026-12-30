@@ -37,7 +37,7 @@ export class MarkTakenError extends Error {
 
 export class PhotoBusyError extends Error {
   constructor() {
-    super("This photo has an order waiting for the seller's answer.")
+    super("This photo has a submitted order. Mark it Purchased, or undo the submit, first.")
   }
 }
 
