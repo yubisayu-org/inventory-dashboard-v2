@@ -71,13 +71,23 @@ function useShared(photoId: number, event: string): Shown | undefined {
  * Draws the order pictures of these photos and opens the share sheet with them. Where that
  * is not possible, or she closed it, the pictures are shown below to be saved.
  *
+ * `how="save"`: no share sheet. The pictures are drawn and shown below, to be pressed and
+ * held and saved to Photos, which is the only way a picture gets from this page into WeChat.
+ *
+ * `label`: for a button that shows a picture and no words. It is what the button is called,
+ * and while the pictures are drawn the button turns a wheel in place of "Preparing…".
+ *
  * Belongs in a row that wraps: what it shows below the button takes the full width.
  * `beforeShare` is waited for before anything is drawn; if it rejects, nothing is shared.
  */
-export function ShareButton({ photoIds, event, beforeShare, children }: {
+export function ShareButton({ photoIds, event, beforeShare, how = "share", variant, label, className = "", children }: {
   photoIds: number[]
   event: string
   beforeShare?: () => Promise<void>
+  how?: "share" | "save"
+  variant?: "primary" | "secondary"
+  label?: string
+  className?: string
   children: React.ReactNode
 }) {
   const [busy, setBusy] = useState(false)
@@ -96,7 +106,7 @@ export function ShareButton({ photoIds, event, beforeShare, children }: {
       const { toSave, shown } = await sharePictures(photoIds.map((id) => ({
         url: `/api/product-photos/${id}/order-picture?event=${encodeURIComponent(event)}`,
         filename: `order-${id}.jpg`,
-      })))
+      })), how)
       setSaved(toSave)
       // Also when they are left to be saved, since she can still send those by hand.
       rememberShared(photoIds, event, shown)
@@ -109,22 +119,41 @@ export function ShareButton({ photoIds, event, beforeShare, children }: {
 
   return (
     <>
-      <Button disabled={busy} onClick={share} className={buttonCls}>{busy ? "Preparing…" : children}</Button>
+      <Button
+        variant={variant}
+        disabled={busy}
+        onClick={share}
+        aria-label={label}
+        title={label}
+        aria-busy={busy}
+        className={`${buttonCls} ${className}`}
+      >
+        {!busy ? children : label
+          ? <span aria-hidden className="inline-block w-4 h-4 rounded-full border-2 border-current border-t-transparent animate-spin" />
+          : "Preparing…"}
+      </Button>
       {error && <p role="alert" className="basis-full text-sm text-red-700 break-words">{error}</p>}
       {saved.length > 0 && (
         <div className="basis-full flex flex-col gap-2 rounded-lg border border-cream-border bg-surface-muted p-3">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs text-muted-strong">
-              {saved.length === 1 ? "Save this picture" : "Save these pictures"}, then send {saved.length === 1 ? "it" : "them"} to the seller.
+              Press and hold {saved.length === 1 ? "the picture" : "each picture"}, then choose Save to Photos.
+              Send {saved.length === 1 ? "it" : "them"} to the seller from Photos.
             </p>
             <Button variant="secondary" onClick={() => setSaved([])} className={`shrink-0 ${buttonCls}`}>Close</Button>
           </div>
           {saved.map((url, i) => (
-            <a key={url} href={url} download={`order-${photoIds[i]}.jpg`} title="Save picture">
+            <div key={url} className="flex flex-col gap-1">
+              {/* Not inside a link: pressed and held on a phone, a picture in a link offers
+                  what can be done with the link, and saving the picture gets lost in it. */}
               {/* eslint-disable-next-line @next/next/no-img-element -- a picture held by the
                   browser, which next/image could not fetch. */}
-              <img src={url} alt="Order picture" className="block w-full h-auto rounded-lg" />
-            </a>
+              <img src={url} alt={`Order picture ${i + 1} of ${saved.length}`} className="block w-full h-auto rounded-lg" />
+              {/* On a computer there is nothing to press and hold. */}
+              <a href={url} download={`order-${photoIds[i]}.jpg`} className="hidden md:inline self-start text-xs text-brand hover:underline">
+                Download
+              </a>
+            </div>
           ))}
         </div>
       )}
@@ -288,6 +317,7 @@ export default function OrderControls({ board, event, beforeShare, onChanged }: 
       {canShare && (
         <div className="flex flex-wrap gap-2">
           <ShareButton photoIds={[photoId]} event={event} beforeShare={beforeShare}>Share</ShareButton>
+          <ShareButton photoIds={[photoId]} event={event} beforeShare={beforeShare} how="save" variant="secondary">Save</ShareButton>
           {canSend && (
             <Button variant="secondary" disabled={sending} onClick={markSent} className={buttonCls}>
               {sending ? "Saving…" : "Sent to seller"}

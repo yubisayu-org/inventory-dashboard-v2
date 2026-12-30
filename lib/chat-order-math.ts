@@ -181,3 +181,34 @@ export function chatLines<T extends { productId: number }>(
 ): T[] {
   return lines.filter((line) => marks[line.productId]?.label === "chat")
 }
+
+/**
+ * The photos that carry what she typed: every word must be on the photo, in any order and
+ * any letter case. A photo's words are its store, the names and tags of what is marked on
+ * it, and the names of what is ordered and not placed on it yet. Nothing typed: `photos`.
+ */
+export function searchBoard(photos: BoardPhoto[], query: string): BoardPhoto[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  if (words.length === 0) return photos
+  return photos.filter((board) => {
+    const text = [
+      board.photo.store,
+      ...board.marks.flatMap((m) => [m.name, m.variantLabel ?? "", m.tag]),
+      ...board.warnings.map((w) => w.name),
+    ].join("\n").toLowerCase()
+    return words.every((word) => text.includes(word))
+  })
+}
+
+/**
+ * What the Store Order list shows. `chat` are the lines that belong to Chat Order: left out,
+ * unless she searches for one, as when a seller is out of a piece and it is bought in a store
+ * instead. With a search it is whatever matches.
+ */
+export function storeLines<T>(lines: T[], chat: T[], query: string, matches: (line: T, query: string) => boolean): T[] {
+  const typed = query.trim()
+  if (typed) return lines.filter((line) => matches(line, typed))
+  if (chat.length === 0) return lines
+  const left = new Set(chat)
+  return lines.filter((line) => !left.has(line))
+}

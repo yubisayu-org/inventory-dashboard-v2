@@ -1,4 +1,8 @@
 import sharp from "sharp"
+import { shippedFonts } from "./photo-fonts"
+
+// Before anything is lettered: see `shippedFonts`.
+shippedFonts()
 
 /**
  * `base` with an SVG overlay of `inner` composited over it, as a JPEG.

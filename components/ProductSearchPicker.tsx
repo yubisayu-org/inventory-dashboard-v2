@@ -10,6 +10,7 @@ export default function ProductSearchPicker({
   alreadyAddedIds,
   onPick,
   initialQuery = "",
+  scope,
   searchUrl = DEFAULT_SEARCH_URL,
   stacked = false,
   emptyText,
@@ -18,6 +19,12 @@ export default function ProductSearchPicker({
   onPick: (product: Product) => Promise<void> | void
   /** What the search starts on, such as the store a photo was taken in. */
   initialQuery?: string
+  /**
+   * A word or two every search starts with, such as the store a photo was taken in. It is
+   * shown beside the box and not in it: a box that opens already holding the store's name
+   * reads as a heading, and was not taken for a place to type.
+   */
+  scope?: string
   /**
    * Where the search is asked, with any parameters of its own already on it. An answer may
    * flag a product `toMark` and say there is `more` than it lists; the default one does neither.
@@ -29,6 +36,10 @@ export default function ProductSearchPicker({
   emptyText?: string
 }) {
   const [query, setQuery] = useState(initialQuery)
+  // She can drop the scope to look in every store, and put it back.
+  const [scoped, setScoped] = useState(true)
+  // What is asked: each word is looked for on its own, so the scope is just more words.
+  const asked = scope && scoped ? `${scope} ${query}`.trim() : query
   const [results, setResults] = useState<Product[]>([])
   const [loading, setLoading] = useState(false)
   const [more, setMore] = useState(false)
@@ -47,7 +58,7 @@ export default function ProductSearchPicker({
   const [pickingId, setPickingId] = useState<number | null>(null)
 
   useEffect(() => {
-    if (query.trim().length < 2) {
+    if (asked.trim().length < 2) {
       setResults([])
       setMore(false)
       setAnswered(null)
@@ -60,12 +71,12 @@ export default function ProductSearchPicker({
     const handle = setTimeout(async () => {
       setLoading(true)
       try {
-        const res = await fetch(`${searchUrl}${searchUrl.includes("?") ? "&" : "?"}q=${encodeURIComponent(query)}`)
+        const res = await fetch(`${searchUrl}${searchUrl.includes("?") ? "&" : "?"}q=${encodeURIComponent(asked)}`)
         const data = await res.json()
         if (stale) return
         setResults(data.products ?? [])
         setMore(data.more === true)
-        setAnswered(query)
+        setAnswered(asked)
       } finally {
         if (!stale) setLoading(false)
       }
@@ -74,7 +85,7 @@ export default function ProductSearchPicker({
       stale = true
       clearTimeout(handle)
     }
-  }, [query, searchUrl])
+  }, [asked, searchUrl])
 
   async function handlePick(p: Product) {
     if (pickingId !== null) return // a pick is already in flight — ignore re-entrant clicks
@@ -88,12 +99,32 @@ export default function ProductSearchPicker({
 
   return (
     <div className="flex flex-col gap-2">
-      <input
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        placeholder="Search products (name or store)…"
-        className="border border-cream-border rounded-lg px-3 py-2 text-sm"
-      />
+      <div className="flex flex-wrap items-stretch gap-2">
+        {scope && (
+          <button
+            type="button"
+            aria-pressed={scoped}
+            title={scoped ? `Search every store, not only ${scope}` : `Search only ${scope}`}
+            onClick={() => setScoped(!scoped)}
+            className={`shrink-0 max-w-full rounded-lg border px-2.5 py-1.5 text-xs font-semibold break-words ${
+              scoped ? "border-brand/30 bg-brand-light text-brand" : "border-cream-border text-muted hover:text-brand"
+            }`}
+          >
+            {scoped ? `${scope} ✕` : `Only ${scope}`}
+          </button>
+        )}
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          aria-label="Search products"
+          enterKeyHint="search"
+          autoComplete="off"
+          placeholder={scope ? "Type a name or code…" : "Search products (name or store)…"}
+          className="flex-1 min-w-40 border border-cream-border rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-brand/30 focus:border-brand"
+        />
+      </div>
+      {/* Under the box it speaks of, not under a list that can be a screen long. */}
+      {more && <p className="text-xs text-muted-strong">More match than are listed. Type a word from the name, or its code, in the box above.</p>}
       {loading && <p className="text-xs text-faint">Searching…</p>}
       <div className={`flex flex-col gap-1 overflow-y-auto ${stacked ? "max-h-96" : "max-h-64"}`}>
         {results.map((p) => {
@@ -127,10 +158,9 @@ export default function ProductSearchPicker({
           )
         })}
       </div>
-      {emptyText && !loading && answered === query && results.length === 0 && (
+      {emptyText && !loading && answered === asked && results.length === 0 && (
         <p className="text-xs text-faint">{emptyText}</p>
       )}
-      {more && <p className="text-xs text-faint">More match than are listed. Type a word from the name, or its code.</p>}
     </div>
   )
 }
