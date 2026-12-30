@@ -576,7 +576,13 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                     {w.pending} pcs ordered on {w.name} — not on any photo
                   </p>
                 ))}
+              </div>
 
+              <div className="flex flex-col gap-4 min-w-0">
+                {/* First in this column, not under the picture: on a computer the picture is
+                    tall and this column short, so the seller's answer sat below the fold with
+                    blank space beside the picture. On a phone the columns are stacked, and it
+                    still comes right after the picture. */}
                 <section aria-label="Order" className="empty:hidden">
                   <OrderControls
                     board={board}
@@ -585,9 +591,6 @@ export default function PhotoSheet({ photoId, event, placingProductId, onChanged
                     onChanged={() => void changed()}
                   />
                 </section>
-              </div>
-
-              <div className="flex flex-col gap-4 min-w-0">
                 <div>
                   <h4 className="text-sm font-semibold text-foreground">Products on this photo</h4>
                   {marks.length === 0 ? (
