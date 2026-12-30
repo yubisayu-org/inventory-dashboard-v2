@@ -191,7 +191,13 @@ test("a name the store already has is not made twice, and says which product has
     sql.begin((tx) => priceProductOnPhoto(second.id, { ...inputs, valas: 5 }, tx)),
     (err: unknown) => err instanceof NameTakenError && err.existing.id === made.id && err.tiedTo === first.id,
   )
-  const [{ n }] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM products WHERE name = ${inputs.name}`
+  // Typed in other letters' case it is the same product to her: a phone's keyboard decides
+  // the case as often as she does.
+  await assert.rejects(
+    sql.begin((tx) => priceProductOnPhoto(second.id, { ...inputs, name: inputs.name.toUpperCase() }, tx)),
+    (err: unknown) => err instanceof NameTakenError && err.existing.id === made.id && err.existing.name === inputs.name,
+  )
+  const [{ n }] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM products WHERE lower(name) = lower(${inputs.name})`
   assert.equal(n, 1)
 
   // Typed into the Products page before its photo went up: free to use.

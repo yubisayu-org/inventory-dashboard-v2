@@ -332,8 +332,9 @@ export default function PricePhotoSheet({ photoId, onChanged, onClose }: {
                       </div>
                     )}
 
-                    <div className="grid grid-cols-2 gap-3">
-                      <Field label="Price" error={errors.valas ?? errors.countryId}>
+                    {/* The price and its currency on a line of their own: side by side with the
+                        weight on a phone, the currency left the price no room at all. */}
+                    <Field label="Price" error={errors.valas ?? errors.countryId}>
                         <div className="flex gap-2">
                           <input
                             value={form.valas}
@@ -349,7 +350,7 @@ export default function PricePhotoSheet({ photoId, onChanged, onClose }: {
                             value={form.countryId ?? ""}
                             onChange={(e) => change({ countryId: e.target.value ? Number(e.target.value) : null })}
                             disabled={busy}
-                            className={`${inputCls} w-auto shrink-0 px-2`}
+                            className={`${inputCls} w-auto max-w-[50%] shrink-0 px-2`}
                           >
                             {form.countryId === null && <option value="">Currency</option>}
                             {loaded.countries.map((c) => (
@@ -357,7 +358,9 @@ export default function PricePhotoSheet({ photoId, onChanged, onClose }: {
                             ))}
                           </select>
                         </div>
-                      </Field>
+                    </Field>
+
+                    <div className="grid grid-cols-2 gap-3">
                       <Field label="Weight (gram)" error={errors.gram}>
                         <input
                           value={form.gram}
@@ -369,9 +372,6 @@ export default function PricePhotoSheet({ photoId, onChanged, onClose }: {
                           className={`${inputCls} tabular-nums`}
                         />
                       </Field>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-3">
                       <Field label="Margin (%)" error={errors.profitPct}>
                         <input
                           value={form.profitPct}

@@ -160,12 +160,15 @@ export async function priceProductOnPhoto(
   const { store } = await lockPricingPhoto(photoId, db)
 
   // Asked first, because the answer is hers to act on: the insert's own refusal would only
-  // say that something clashed.
+  // say that something clashed. Whatever the letters' case: the table would take "34510a"
+  // beside "34510A" as a second product, and to her they are one.
   const [existing] = await db<{ id: number; name: string; tiedTo: number | null }[]>`
     SELECT p.id, p.name,
            (SELECT t.photo_id FROM product_photo_products t WHERE t.product_id = p.id) AS "tiedTo"
       FROM products p
-     WHERE p.name = ${inputs.name} AND p.store = ${store}`
+     WHERE lower(p.name) = lower(${inputs.name}) AND p.store = ${store}
+     ORDER BY (p.name = ${inputs.name}) DESC, p.id
+     LIMIT 1`
   if (existing) throw new NameTakenError({ id: existing.id, name: existing.name }, existing.tiedTo, store)
 
   const country = (await getPricingCountries(db)).find((c) => c.id === inputs.countryId)
