@@ -5,10 +5,10 @@ import Button from "@/components/Button"
 import EventSelect from "@/components/EventSelect"
 import { useSheetOptions } from "@/hooks/useSheetOptions"
 import { fetchJson } from "@/lib/api-fetch"
-import { groupBoard, spotsOf, type BoardPhoto } from "@/lib/chat-order-math"
+import { groupBoard, spotTotals, type BoardPhoto } from "@/lib/chat-order-math"
 import { coverPoint } from "@/lib/photo-tap"
 import AddPhotosSheet from "./AddPhotosSheet"
-import OrderControls, { ShareButton } from "./OrderControls"
+import { ShareButton } from "./OrderControls"
 import PhotoSheet from "./PhotoSheet"
 import SpotBadge from "./SpotBadge"
 
@@ -96,14 +96,15 @@ export default function ChatOrderTab({ event, onEventChange }: {
                     <ShareButton photoIds={toShare} event={event}>Share all</ShareButton>
                   )}
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-start">
+                {/* Small, because a trip has hundreds of them: three across on a phone, six
+                    or eight on a computer. What is done with a photo is done inside it. */}
+                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-2 md:gap-3 items-start">
                   {own.map((board) => (
                     <PhotoCard
                       key={board.photo.id}
                       board={board}
                       event={event}
                       onOpen={() => setOpenId(board.photo.id)}
-                      onChanged={load}
                     />
                   ))}
                 </div>
@@ -131,19 +132,18 @@ export default function ChatOrderTab({ event, onEventChange }: {
   )
 }
 
-function PhotoCard({ board, event, onOpen, onChanged }: {
+function PhotoCard({ board, event, onOpen }: {
   board: BoardPhoto
   event: string
   onOpen: () => void
-  onChanged: () => void
 }) {
-  const { photo, marks, warnings, toOrderTotal } = board
-  const colours = marks.filter((m) => m.toOrder > 0).map((m) => `${m.variantLabel || m.name} ${m.toOrder}`)
+  const { photo, marks, warnings, openSent, toOrderTotal } = board
   // Without a trip there is nothing to order on any of them, and dimming all would say nothing.
   const dimmed = event !== "" && toOrderTotal === 0
+  const unplaced = warnings.reduce((sum, w) => sum + w.pending, 0)
 
   return (
-    <article className="rounded-xl border border-cream-border bg-white p-3 flex flex-col gap-2">
+    <article className="min-w-0 rounded-lg border border-cream-border bg-white p-1.5 flex flex-col gap-1">
       {/* Every card the same square, whatever shape its photo is, so the cards line up with
           no gaps: the photo fills it and loses its sides, or its top and bottom. The whole
           photo is one tap away, and the picture that is shared is never cropped. */}
@@ -151,7 +151,7 @@ function PhotoCard({ board, event, onOpen, onChanged }: {
         type="button"
         onClick={onOpen}
         aria-label={marks.length === 0 ? "Tap to mark this photo" : "Open this photo"}
-        className="relative block w-full aspect-square overflow-hidden rounded-lg bg-surface-sunken touch-manipulation"
+        className="relative block w-full aspect-square overflow-hidden rounded-md bg-surface-sunken touch-manipulation"
       >
         {/* eslint-disable-next-line @next/next/no-img-element -- our own stored photo, behind
             the sign-in; next/image could not fetch it. */}
@@ -163,30 +163,29 @@ function PhotoCard({ board, event, onOpen, onChanged }: {
           alt=""
           className={`absolute inset-0 block w-full h-full object-cover ${dimmed ? "opacity-40" : ""}`}
         />
-        {/* A number follows its mark to where the crop put it. One whose mark was cut away is
-            pulled back to the edge by the badge itself; two of those can land on each other,
-            and the counts under the card are the ones to go by. */}
-        {spotsOf(marks.map((m) => ({ ...coverPoint(m, photo.width, photo.height), tag: m.tag, count: m.toOrder }))).map((spot) => (
+        {/* One number a spot, its sizes added up: a list of sizes cannot be read at this size,
+            and the opened photo has it. A number follows its mark to where the crop put it; one
+            whose mark was cut away is pulled back to the edge by the badge itself. */}
+        {spotTotals(marks.map((m) => ({ ...coverPoint(m, photo.width, photo.height), count: m.toOrder }))).map((spot) => (
           <SpotBadge key={`${spot.x}|${spot.y}`} spot={spot} />
         ))}
         {marks.length === 0 && (
-          <span className="absolute inset-0 flex items-center justify-center">
-            <span className="rounded-lg bg-black/60 px-3 py-1.5 text-sm font-semibold text-white">Tap to mark</span>
+          <span className="absolute inset-0 flex items-center justify-center p-1">
+            <span className="rounded-md bg-black/60 px-2 py-1 text-xs font-semibold text-white">Tap to mark</span>
           </span>
         )}
       </button>
 
-      {photo.label === "store" && <p className="text-xs text-muted">In Store Order</p>}
+      {/* Only what says whether the photo needs her. Sharing, Sent to seller, the seller's
+          answer and which product a warning is about are in the opened photo. */}
       {event && marks.length > 0 && (
-        <p className="text-sm font-semibold text-foreground tabular-nums">{toOrderTotal} to buy</p>
-      )}
-      {colours.length > 0 && <p className="text-sm text-muted-strong break-words">{colours.join(" · ")}</p>}
-      {warnings.map((w) => (
-        <p key={w.productId} className="text-sm text-amber-700 break-words">
-          {w.pending} pcs ordered on {w.name} — not on any photo
+        <p className={`text-xs font-semibold tabular-nums ${toOrderTotal > 0 ? "text-foreground" : "text-faint"}`}>
+          {toOrderTotal} to buy
         </p>
-      ))}
-      <OrderControls board={board} event={event} onChanged={onChanged} />
+      )}
+      {openSent.length > 0 && <p className="text-xs font-medium text-brand">With seller</p>}
+      {unplaced > 0 && <p className="text-xs text-amber-700">{unplaced} pcs not on a photo</p>}
+      {photo.label === "store" && <p className="text-xs text-muted">In Store Order</p>}
     </article>
   )
 }
