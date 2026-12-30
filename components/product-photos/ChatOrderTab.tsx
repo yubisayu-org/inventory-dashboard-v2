@@ -12,6 +12,19 @@ import { ShareButton } from "./OrderControls"
 import PhotoSheet from "./PhotoSheet"
 import SpotBadge from "./SpotBadge"
 
+/** A photo that is here only for its open order is bought from the list, not sent to a seller. */
+const toBeOrdered = (board: BoardPhoto) => board.photo.label === "chat" && board.toOrderTotal > 0
+
+function DownloadIcon() {
+  return (
+    <svg aria-hidden width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 3v12" />
+      <path d="M7 10l5 5 5-5" />
+      <path d="M5 21h14" />
+    </svg>
+  )
+}
+
 /** The photos she orders from by chat, each with how many to buy of what is on it. */
 export default function ChatOrderTab({ event, onEventChange, search, onSearchChange, onViewChange }: {
   event: string
@@ -50,7 +63,9 @@ export default function ChatOrderTab({ event, onEventChange, search, onSearchCha
 
   const photos = loaded?.event === event ? loaded.photos : null
   const found = photos ? searchBoard(photos, search) : null
-  const searching = search.trim() !== ""
+  // What a search found, in every store, that has something to order on it. Only while she
+  // is searching: without a search that is every photo of the trip, drawn in one go.
+  const foundToSave = search.trim() && found ? found.filter(toBeOrdered).map((p) => p.photo.id) : []
 
   return (
     <>
@@ -68,9 +83,24 @@ export default function ChatOrderTab({ event, onEventChange, search, onSearchCha
         selectAll={null}
         onBulkPurchase={null}
         onAddPhotos={() => setAdding(true)}
-      />
+      >
+        {event && foundToSave.length > 0 && (
+          <ShareButton
+            // A new search is a new set of pictures: what was shown for the last one goes.
+            key={foundToSave.join(",")}
+            photoIds={foundToSave}
+            event={event}
+            how="save"
+            variant="secondary"
+            label={`Save the ${foundToSave.length === 1 ? "picture" : `${foundToSave.length} pictures`} found`}
+            className="shrink-0 h-11 md:h-[38px] px-3 font-normal"
+          >
+            <DownloadIcon />
+            <span className="text-sm tabular-nums">{foundToSave.length}</span>
+          </ShareButton>
+        )}
+      </ShoppingListBar>
 
-      {!event && <p className="mb-3 text-sm text-muted">Choose a trip to see what to order.</p>}
 
       {error && (
         <div role="alert" className="mb-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 flex items-center justify-between gap-3 text-sm text-red-700">
@@ -97,20 +127,23 @@ export default function ChatOrderTab({ event, onEventChange, search, onSearchCha
         </p>
       ) : (
         <div className="flex flex-col gap-6">
-          {searching && (
-            <p role="status" className="-mb-3 text-sm text-muted">
-              {found.length} of {photos.length} photo{photos.length === 1 ? "" : "s"} match.
-            </p>
-          )}
           {groupBoard(found).map(({ store, photos: own }) => {
-            // A photo that is here only for its open order is bought from the list, not shared.
-            const toShare = own.filter((p) => p.photo.label === "chat" && p.toOrderTotal > 0).map((p) => p.photo.id)
+            const toShare = own.filter(toBeOrdered).map((p) => p.photo.id)
             return (
               <section key={store} aria-label={store}>
                 <div className="mb-2 flex flex-wrap items-center gap-2">
                   <h2 className="flex-1 min-w-0 text-base font-semibold text-foreground break-words">{store}</h2>
                   {event && toShare.length > 1 && (
-                    <ShareButton photoIds={toShare} event={event}>Share all</ShareButton>
+                    <ShareButton
+                      photoIds={toShare}
+                      event={event}
+                      how="save"
+                      variant="secondary"
+                      label={`Save the ${toShare.length} pictures of ${store}`}
+                      className="shrink-0 px-3"
+                    >
+                      <DownloadIcon />
+                    </ShareButton>
                   )}
                 </div>
                 {/* Small, because a trip has hundreds of them: three across on a phone, six
