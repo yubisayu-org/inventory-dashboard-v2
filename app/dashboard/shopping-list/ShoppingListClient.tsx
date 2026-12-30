@@ -8,13 +8,12 @@ import { useSheetOptions } from "@/hooks/useSheetOptions"
 import { allocateFifo } from "@/lib/fifo-fill"
 import { fetchJson } from "@/lib/api-fetch"
 import PurchaseModal from "./PurchaseModal"
-import EventSelect from "@/components/EventSelect"
-import SearchInput from "@/components/SearchInput"
+import ShoppingListBar, { type ShoppingView } from "@/components/ShoppingListBar"
 import SelectionActionBar from "@/components/SelectionActionBar"
 import AddPhotosSheet from "@/components/product-photos/AddPhotosSheet"
 import PhotoSheet from "@/components/product-photos/PhotoSheet"
 import { LinePicture, PhotosToMark, useStoreOrderPhotos } from "@/components/product-photos/StoreOrderPhotos"
-import { chatLines } from "@/lib/chat-order-math"
+import { chatLines, storeLines } from "@/lib/chat-order-math"
 
 const INPUT_CLASS =
   "border border-cream-border rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-brand/30 focus:border-brand transition-colors"
@@ -249,19 +248,22 @@ function CustomerBadge({ orders }: { orders: CustomerBadgeOrder[] }) {
 
 // ─── Main component ─────────────────────────────────────────────────────────
 
-/** The event filter is the list's own unless both props are given, when the parent holds it. */
-export default function ShoppingListClient({ selectedEvent: givenEvent, onSelectedEventChange }: {
-  selectedEvent?: string
-  onSelectedEventChange?: (event: string) => void
-} = {}) {
+/**
+ * The Store Order view of the Shopping List. The trip, the search and which view is open are
+ * the page's, so that they are the same when she changes to Chat Order and back.
+ */
+export default function ShoppingListClient({ selectedEvent, onSelectedEventChange, search, onSearchChange, onViewChange }: {
+  selectedEvent: string
+  onSelectedEventChange: (event: string) => void
+  search: string
+  onSearchChange: (search: string) => void
+  onViewChange: (view: ShoppingView) => void
+}) {
   const options = useSheetOptions()
   const [items, setItems] = useState<ShoppingListItem[]>([])
   const [excessByItem, setExcessByItem] = useState<Record<string, number>>({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
-  const [ownEvent, setOwnEvent] = useState("")
-  const selectedEvent = givenEvent ?? ownEvent
-  const [search, setSearch] = useState("")
   const [buyingItem, setBuyingItem] = useState<ShoppingListItem | null>(null)
   const [applyingExcessItem, setApplyingExcessItem] = useState<ShoppingListItem | null>(null)
   const [purchaseOpen, setPurchaseOpen] = useState(false)
@@ -280,11 +282,10 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
   const [addingPhotos, setAddingPhotos] = useState(false)
   const [listingToMark, setListingToMark] = useState(false)
   const [openPhoto, setOpenPhoto] = useState<{ id: number; event: string } | null>(null)
-  // Lines marked on a Chat Order photo are listed in that tab. Here they are left out until
-  // she asks for them, as when a seller is short and the piece is bought in a store instead.
-  // While the marks are loading, or if they cannot be loaded, nothing is known to be one,
-  // so every line is listed.
-  const [showChat, setShowChat] = useState(false)
+  // Lines marked on a Chat Order photo are listed in that view. Here they are left out until
+  // she searches for one, as when a seller is short and the piece is bought in a store
+  // instead. While the marks are loading, or if they cannot be loaded, nothing is known to
+  // be one, so every line is listed.
 
   const fetchItems = useCallback((event?: string, silent = false) => {
     if (!silent) setLoading(true)
@@ -398,41 +399,33 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
   }
 
   const chatItems = useMemo(() => chatLines(items, marks), [items, marks])
-  const listedItems = useMemo(() => {
-    if (showChat || chatItems.length === 0) return items
-    const chat = new Set(chatItems)
-    return items.filter((i) => !chat.has(i))
-  }, [items, chatItems, showChat])
+  // For the tag that says why a line is here: it is one she searched for.
+  const chatSet = useMemo(() => new Set(chatItems), [chatItems])
 
-  // Nothing she cannot see is bought by a bulk action: a line that leaves the list, because
-  // the switch was turned off or it was just marked on a Chat Order photo, leaves the selection.
-  // Not while she is confirming a bulk action, though: the lines she is looking at there would
-  // vanish from under her, so they leave once that is closed.
-  useEffect(() => {
-    if (showChat || chatItems.length === 0 || confirmOpen || oosConfirmOpen) return
-    const hidden = new Set(chatItems.map(selKey))
-    setSelected((prev) => ([...prev].some((k) => hidden.has(k)) ? new Set([...prev].filter((k) => !hidden.has(k))) : prev))
-  }, [chatItems, showChat, confirmOpen, oosConfirmOpen])
-
-  const searched = useCallback((from: ShoppingListItem[]) => {
-    if (!search.trim()) return from
-    const q = search.toLowerCase()
-    return from.filter(
-      (i) =>
-        i.productName.toLowerCase().includes(q) ||
-        i.event.toLowerCase().includes(q) ||
-        (i.store ?? "").toLowerCase().includes(q),
-    )
-  }, [search])
-
-  const filteredItems = useMemo(() => searched(listedItems), [searched, listedItems])
-  // A name she searches for is never simply missing: the lines it matches in Chat Order are counted.
-  const chatMatches = useMemo(
-    () => (showChat || !search.trim() ? 0 : searched(chatItems).length),
-    [showChat, search, searched, chatItems],
+  const filteredItems = useMemo(
+    () => storeLines(items, chatItems, search, (i, typed) => {
+      const q = typed.toLowerCase()
+      return i.productName.toLowerCase().includes(q)
+        || i.event.toLowerCase().includes(q)
+        || (i.store ?? "").toLowerCase().includes(q)
+    }),
+    [items, chatItems, search],
   )
+
+  // Nothing she cannot see is bought by a bulk action: a Chat Order line that leaves the list,
+  // because the search that showed it was cleared or it was just marked on a photo, leaves
+  // the selection. Not while she is confirming a bulk action, though: the lines she is
+  // looking at there would vanish from under her, so they leave once that is closed.
+  useEffect(() => {
+    if (chatItems.length === 0 || confirmOpen || oosConfirmOpen) return
+    const shown = new Set(filteredItems)
+    const hidden = new Set(chatItems.filter((i) => !shown.has(i)).map(selKey))
+    if (hidden.size === 0) return
+    setSelected((prev) => ([...prev].some((k) => hidden.has(k)) ? new Set([...prev].filter((k) => !hidden.has(k))) : prev))
+  }, [chatItems, filteredItems, confirmOpen, oosConfirmOpen])
+
   // "No items" would be untrue when the only lines are the ones left out.
-  const emptyText = !showChat && !search.trim() && chatItems.length > 0
+  const emptyText = !search.trim() && chatItems.length > 0
     ? "Nothing to buy in a store. The rest is in Chat Order."
     : "No items"
 
@@ -448,10 +441,40 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
   const allSelected = filteredItems.length > 0 && filteredItems.every((i) => selected.has(selKey(i)))
   const toggleSelectAll = () => setSelected(() => (allSelected ? new Set() : new Set(filteredItems.map(selKey))))
 
-  if (loading) return <TableSkeleton />
+  // Above the list whatever state it is in, so the way to the other view is never gone.
+  const bar = (ready: boolean) => (
+    <ShoppingListBar
+      search={search}
+      onSearch={onSearchChange}
+      searchPlaceholder="Search shopping list…"
+      event={selectedEvent}
+      onEvent={(v) => { onSelectedEventChange(v); clearSelection() }}
+      events={options?.events ?? []}
+      view="store"
+      onView={onViewChange}
+      selectAll={ready ? { all: allSelected, onToggle: toggleSelectAll } : null}
+      onBulkPurchase={ready ? () => setPurchaseOpen(true) : null}
+      onAddPhotos={() => setAddingPhotos(true)}
+    >
+      {ready && toMark.length > 0 && (
+        <button
+          type="button"
+          aria-expanded={listingToMark}
+          onClick={() => setListingToMark((open) => !open)}
+          className="min-h-11 md:min-h-0 text-sm text-brand hover:underline"
+        >
+          {toMark.length} photo{toMark.length === 1 ? "" : "s"} to mark
+        </button>
+      )}
+    </ShoppingListBar>
+  )
+
+  if (loading) return <>{bar(false)}<TableSkeleton /></>
 
   if (error) {
     return (
+      <>
+      {bar(false)}
       <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-sm text-red-700 flex items-center justify-between gap-3">
         <span>{error}</span>
         <button
@@ -461,95 +484,13 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
           Retry
         </button>
       </div>
+      </>
     )
   }
 
   return (
     <>
-      {/* Toolbar */}
-      <div className="flex items-center gap-2 flex-wrap mb-3">
-        <SearchInput
-          value={search}
-          onChange={setSearch}
-          placeholder="Search shopping list…"
-          className="flex-1 min-w-0 sm:min-w-[180px]"
-        />
-        <div className="w-40 shrink-0 sm:w-[12rem]">
-          <EventSelect
-            value={selectedEvent}
-            onChange={(v) => { setOwnEvent(v); onSelectedEventChange?.(v); clearSelection() }}
-            events={options?.events ?? []}
-            placeholder="All Events"
-            clearable
-          />
-        </div>
-        {/* Select-all toggle, right of the event filter (both layouts). */}
-        <button
-          type="button"
-          onClick={toggleSelectAll}
-          aria-label={allSelected ? "Deselect all" : "Select all"}
-          title={allSelected ? "Deselect all" : "Select all"}
-          className="inline-flex items-center gap-1.5 shrink-0 rounded-lg border border-cream-border h-[38px] px-3 text-sm text-muted-strong bg-white hover:border-brand hover:text-brand transition-colors"
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M9 11l3 3L22 4" />
-            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
-          </svg>
-          {allSelected && <span className="w-1.5 h-1.5 rounded-full bg-brand" />}
-        </button>
-        <button
-          onClick={() => setPurchaseOpen(true)}
-          // Same weight as Select all beside it: adding a batch is one of the tools on
-          // this toolbar, not the thing the screen is for. Filled, it read as the
-          // page's headline action.
-          className="hidden md:inline-flex items-center gap-1.5 h-[38px] px-4 text-sm rounded-lg border border-cream-border bg-white text-muted-strong hover:border-brand hover:text-brand transition-colors"
-        >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
-            <path d="M12 5v14M5 12h14" />
-          </svg>
-          Add Bulk Purchase
-        </button>
-        {/* A row of its own on a phone, where it would squeeze the search box to nothing. */}
-        <div className="flex items-center gap-3 basis-full sm:basis-auto">
-          <button
-            type="button"
-            onClick={() => setAddingPhotos(true)}
-            className="inline-flex items-center shrink-0 h-11 md:h-[38px] px-4 text-sm rounded-lg border border-cream-border bg-white text-muted-strong hover:border-brand hover:text-brand transition-colors"
-          >
-            Add photos
-          </button>
-          {toMark.length > 0 && (
-            <button
-              type="button"
-              aria-expanded={listingToMark}
-              onClick={() => setListingToMark((open) => !open)}
-              className="min-h-11 md:min-h-0 text-sm text-brand hover:underline"
-            >
-              {toMark.length} photo{toMark.length === 1 ? "" : "s"} to mark
-            </button>
-          )}
-          {chatItems.length > 0 && (
-            <label className="inline-flex items-center gap-2 min-h-11 md:min-h-0 text-sm text-muted-strong cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={showChat}
-                onChange={(e) => setShowChat(e.target.checked)}
-                className="w-5 h-5 md:w-4 md:h-4 shrink-0 accent-brand cursor-pointer"
-              />
-              <span>Show Chat Order items <span className="tabular-nums">({chatItems.length})</span></span>
-            </label>
-          )}
-        </div>
-      </div>
-
-      {chatMatches > 0 && (
-        <p role="status" className="mb-3 text-sm text-muted-strong">
-          {chatMatches} matching item{chatMatches === 1 ? " is" : "s are"} in Chat Order.{" "}
-          <button type="button" onClick={() => setShowChat(true)} className="min-h-11 md:min-h-0 text-brand hover:underline">
-            Show
-          </button>
-        </p>
-      )}
+      {bar(true)}
 
       {listingToMark && toMark.length > 0 && (
         <PhotosToMark photos={toMark} onOpen={(id) => setOpenPhoto({ id, event: selectedEvent })} />
@@ -664,6 +605,7 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
                       )}
                       <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap">
                         <span className="text-foreground">{row.item.productName}</span>
+                        {chatSet.has(row.item) && <span className="shrink-0 rounded bg-brand-light px-1.5 py-0.5 text-[10px] font-bold uppercase text-brand">Chat Order</span>}
                         <span className="flex items-center gap-1.5 text-xs text-faint tabular-nums">
                           <CustomerBadge
                             orders={row.item.orders.map((o) => ({
@@ -768,7 +710,10 @@ export default function ShoppingListClient({ selectedEvent: givenEvent, onSelect
                             />
                           )}
                           <div className="flex-1 min-w-0">
-                            <div className="text-xs text-foreground">{item.productName}</div>
+                            <div className="text-xs text-foreground">
+                              {item.productName}
+                              {chatSet.has(item) && <> <span className="shrink-0 rounded bg-brand-light px-1.5 py-0.5 text-[10px] font-bold uppercase text-brand">Chat Order</span></>}
+                            </div>
                             {/* Same badge as desktop — tap to see who ordered. */}
                             <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-faint tabular-nums">
                               <CustomerBadge
