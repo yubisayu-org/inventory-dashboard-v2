@@ -5,7 +5,7 @@ import Button from "@/components/Button"
 import EventSelect from "@/components/EventSelect"
 import { useSheetOptions } from "@/hooks/useSheetOptions"
 import { fetchJson } from "@/lib/api-fetch"
-import { groupBoard, spotTotals, type BoardPhoto } from "@/lib/chat-order-math"
+import { groupBoard, needsHer, spotTotals, type BoardPhoto } from "@/lib/chat-order-math"
 import { coverPoint } from "@/lib/photo-tap"
 import AddPhotosSheet from "./AddPhotosSheet"
 import { ShareButton } from "./OrderControls"
@@ -46,6 +46,11 @@ export default function ChatOrderTab({ event, onEventChange }: {
   }, [load])
 
   const photos = loaded?.event === event ? loaded.photos : null
+  // Only the photos that need her are listed: a trip has hundreds, and most of them show
+  // bags nobody has ordered. The rest are one press away, and hidden again on every visit.
+  const [showAll, setShowAll] = useState(false)
+  const rest = photos ? photos.filter((p) => !needsHer(p)).length : 0
+  const listed = photos && !showAll ? photos.filter(needsHer) : photos
 
   return (
     <>
@@ -77,7 +82,7 @@ export default function ChatOrderTab({ event, onEventChange }: {
         </div>
       )}
 
-      {photos === null ? (
+      {photos === null || listed === null ? (
         !error && <p className="text-sm text-faint">Loading…</p>
       ) : photos.length === 0 ? (
         <p className="rounded-xl border border-cream-border bg-white px-4 py-8 text-center text-sm text-faint">
@@ -85,7 +90,12 @@ export default function ChatOrderTab({ event, onEventChange }: {
         </p>
       ) : (
         <div className="flex flex-col gap-6">
-          {groupBoard(photos).map(({ store, photos: own }) => {
+          {listed.length === 0 && (
+            <p className="rounded-xl border border-cream-border bg-white px-4 py-8 text-center text-sm text-faint">
+              {event ? "Nothing to order on this trip." : "No photos waiting to be marked."}
+            </p>
+          )}
+          {groupBoard(listed).map(({ store, photos: own }) => {
             // A photo that is here only for its open order is bought from the list, not shared.
             const toShare = own.filter((p) => p.photo.label === "chat" && p.toOrderTotal > 0).map((p) => p.photo.id)
             return (
@@ -111,6 +121,18 @@ export default function ChatOrderTab({ event, onEventChange }: {
               </section>
             )
           })}
+          {rest > 0 && (
+            <button
+              type="button"
+              aria-expanded={showAll}
+              onClick={() => setShowAll(!showAll)}
+              className="self-start min-h-11 md:min-h-0 text-sm text-brand hover:underline"
+            >
+              {showAll
+                ? "Hide the photos with nothing to buy"
+                : `Show ${rest} ${rest === 1 ? "photo" : "photos"} with nothing to buy`}
+            </button>
+          )}
         </div>
       )}
 

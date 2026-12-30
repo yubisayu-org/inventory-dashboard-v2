@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import {
-  chatLines, groupBoard, guessTag, overtaken, parseShown, spotsOf, spotTotals, toOrder, type BoardPhoto, type OpenSent,
+  chatLines, groupBoard, guessTag, needsHer, overtaken, parseShown, spotsOf, spotTotals, toOrder, type BoardPhoto, type OpenSent,
 } from "./chat-order-math"
 
 test("a picture asks for what is not already with the seller, and never less than nothing", () => {
@@ -94,7 +94,7 @@ test("a size is guessed from the end of the label, else of the name", () => {
 function boardPhoto(id: number, store: string, toOrderTotal: number): BoardPhoto {
   return {
     photo: { id, store, label: "chat", width: 1, height: 1, forPricing: false },
-    marks: [], warnings: [], openSent: [], toOrderTotal,
+    marks: [], warnings: [], openSent: [], toOrderTotal, tied: 0,
   }
 }
 
@@ -115,6 +115,29 @@ test("stores run A to Z, with photos to order first and then the newest", () => 
 
 const sentOrder = (...lines: [productId: number, qtySent: number][]): OpenSent => ({
   id: 1, sentAt: "", lines: lines.map(([productId, qtySent]) => ({ productId, name: "Red", qtySent })),
+})
+
+test("Chat Order lists a photo only when it needs her", () => {
+  const mark = { productId: 1, name: "Bag - Red", variantLabel: "Red", familyId: 1, x: 0.5, y: 0.5, tag: "", v: "1", pending: 0, withSeller: 0, toOrder: 0 }
+  const quiet: BoardPhoto = { ...boardPhoto(1, "MUJI", 0), marks: [mark] }
+
+  // Marked, and nothing to buy on it.
+  assert.equal(needsHer(quiet), false)
+  // Something to buy.
+  assert.equal(needsHer({ ...quiet, toOrderTotal: 2 }), true)
+  // An order with the seller, though nothing is left to ask for.
+  assert.equal(needsHer({ ...quiet, openSent: [{ id: 9, sentAt: "", lines: [] }] }), true)
+  // Pieces ordered on one of its products that is on no photo.
+  assert.equal(needsHer({ ...quiet, warnings: [{ productId: 2, name: "Bag", pending: 1 }] }), true)
+
+  // Added from Chat Order and not marked yet: it is there to be marked.
+  const fresh = boardPhoto(2, "MUJI", 0)
+  assert.equal(needsHer(fresh), true)
+  // Added on the Products page: waiting for its price, or priced and ordered by nobody.
+  const forPricing: BoardPhoto = { ...fresh, photo: { ...fresh.photo, forPricing: true } }
+  assert.equal(needsHer(forPricing), false)
+  assert.equal(needsHer({ ...forPricing, tied: 1 }), false)
+  assert.equal(needsHer({ ...forPricing, tied: 1, warnings: [{ productId: 2, name: "Bag", pending: 1 }] }), true)
 })
 
 test("a sent order is overtaken once more was asked for than is still to buy", () => {

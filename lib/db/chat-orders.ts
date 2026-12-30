@@ -99,7 +99,7 @@ export async function getBoard(
             SELECT 1 FROM chat_orders co
              WHERE co.photo_id = ph.id AND co.event = ${event} AND co.answered_at IS NULL)))
     AND (${photoId}::int IS NULL OR ph.id = ${photoId})`
-  const [photos, markRows, unmarked] = await Promise.all([
+  const [photos, markRows, unmarked, tieRows] = await Promise.all([
     sql<PhotoInfo[]>`
       SELECT ph.id, ph.store, ph.label, ph.width, ph.height, ph.for_pricing AS "forPricing"
         FROM product_photos ph
@@ -115,13 +115,24 @@ export async function getBoard(
        WHERE ${wanted()}
        ORDER BY m.id`,
     // Marked on no photo at all, not just none of these: a colour that has a picture of its
-    // own will be asked for there.
-    sql<{ id: number; name: string; familyId: number }[]>`
+    // own will be asked for there. Of the families that are on a photo, by a mark or by
+    // having been priced on one, and the priced products themselves: one that was just
+    // priced has no family yet.
+    sql<{ id: number; name: string; familyId: number | null }[]>`
       SELECT p.id, p.name, p.family_id AS "familyId" FROM products p
-       WHERE p.family_id IN (
-               SELECT fp.family_id FROM product_photo_marks m JOIN products fp ON fp.id = m.product_id)
+       WHERE (p.family_id IN (
+                SELECT fp.family_id FROM product_photo_marks m JOIN products fp ON fp.id = m.product_id)
+              OR p.family_id IN (
+                SELECT fp.family_id FROM product_photo_products t JOIN products fp ON fp.id = t.product_id)
+              OR p.id IN (SELECT t.product_id FROM product_photo_products t))
          AND NOT EXISTS (SELECT 1 FROM product_photo_marks m WHERE m.product_id = p.id)
        ORDER BY p.id`,
+    sql<{ photoId: number; productId: number; familyId: number | null }[]>`
+      SELECT t.photo_id AS "photoId", t.product_id AS "productId", p.family_id AS "familyId"
+        FROM product_photo_products t
+        JOIN product_photos ph ON ph.id = t.photo_id
+        JOIN products p ON p.id = t.product_id
+       WHERE ${wanted()}`,
   ])
 
   // What is with the seller is read before what is still to buy, never after. An answer saved
@@ -150,9 +161,14 @@ export async function getBoard(
         }
       })
 
-    const families = new Set(marks.map((m) => m.familyId))
+    // The photo's products: what is marked on it, what was priced on it, and the families
+    // of both. A product in no family is the photo's only by being priced on it.
+    const tied = tieRows.filter((t) => t.photoId === photo.id)
+    const tiedIds = new Set(tied.map((t) => t.productId))
+    const families = new Set([...marks, ...tied].map((p) => p.familyId).filter((id) => id !== null))
     const warnings: BoardWarning[] = unmarked
-      .filter((p) => families.has(p.familyId) && (pending.get(p.id) ?? 0) > 0)
+      .filter((p) => (tiedIds.has(p.id) || (p.familyId !== null && families.has(p.familyId)))
+        && (pending.get(p.id) ?? 0) > 0)
       .map((p) => ({ productId: p.id, name: p.name, pending: pending.get(p.id) ?? 0 }))
 
     const openSent = new Map<number, OpenSent>()
@@ -172,6 +188,7 @@ export async function getBoard(
       warnings,
       openSent: [...openSent.values()],
       toOrderTotal: marks.reduce((sum, m) => sum + m.toOrder, 0),
+      tied: tied.length,
     }
   })
 }
@@ -326,10 +343,17 @@ export async function familySuggestions(
          AND (${event} = '' OR o.event = ${event}))`
   const rows = await sql<{ id: number; name: string; variantLabel: string | null }[]>`
     SELECT p.id, p.name, p.variant_label AS "variantLabel" FROM products p
-     WHERE p.family_id IN (
-             SELECT fp.family_id FROM product_photo_marks m
-               JOIN products fp ON fp.id = m.product_id
-              WHERE m.photo_id = ${photoId})
+     WHERE (p.family_id IN (
+              SELECT fp.family_id FROM product_photo_marks m
+                JOIN products fp ON fp.id = m.product_id
+               WHERE m.photo_id = ${photoId})
+            -- And what was priced on the photo: its family, and the product itself, which
+            -- has no family until its first colour is made.
+            OR p.family_id IN (
+              SELECT fp.family_id FROM product_photo_products t
+                JOIN products fp ON fp.id = t.product_id
+               WHERE t.photo_id = ${photoId})
+            OR p.id IN (SELECT t.product_id FROM product_photo_products t WHERE t.photo_id = ${photoId}))
        AND NOT EXISTS (SELECT 1 FROM product_photo_marks m WHERE m.product_id = p.id)
        ${onlyToBuy ? toBuy : sql``}
      ORDER BY p.id`
